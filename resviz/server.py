@@ -36,7 +36,8 @@ from .ecl_parser import (
     load_simulation_case,
 )
 
-STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+ROOT_DIR = Path(__file__).resolve().parent.parent
+STATIC_DIR = ROOT_DIR / "static"
 
 
 class CaseRegistry:
@@ -149,10 +150,16 @@ def make_handler(registry: CaseRegistry):
             qs = urllib.parse.parse_qs(parsed.query)
 
             if path == "/" or path == "/index.html":
-                return self._send_file(STATIC_DIR / "index.html")
+                return self._send_file(ROOT_DIR / "index.html")
             if path.startswith("/static/"):
                 rel = Path(path[len("/static/") :]).name
                 return self._send_file(STATIC_DIR / rel)
+            if path.startswith("/sample_data/"):
+                rel_path = (ROOT_DIR / path.lstrip("/")).resolve()
+                if str(rel_path).startswith(str((ROOT_DIR / "sample_data").resolve())):
+                    return self._send_file(rel_path)
+                self.send_error(HTTPStatus.FORBIDDEN)
+                return
 
             if path == "/api/health":
                 return self._send_json({"status": "ok", "cases": len(registry.list_metadata())})

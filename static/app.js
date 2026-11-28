@@ -1,9 +1,46 @@
 /**
- * ResViz Main Dashboard Controller
- * Connects UI controls, File Upload / Folder Import, 3D Viewer, 2D Curves Studio, and Logs.
+ * ResViz Hybrid Dashboard Controller
+ *
+ * Automatically detects runtime environment:
+ *  - Backend Mode (local `python app.py`): Uses /api/* REST endpoints + local folder path loading.
+ *  - Static / Cloud Mode (Hugging Face Static Space / GitHub Pages): Runs 100% in the browser using
+ *    ClientEclParser (zero server needed, preloads bundled ./sample_data/ cases, private local file parsing).
  */
 
+const BUNDLED_STATIC_CASES = [
+  {
+    id: "SPE1CASE1_demo",
+    name: "SPE1CASE1",
+    files: [
+      "./sample_data/SPE1CASE1/SPE1CASE1.EGRID",
+      "./sample_data/SPE1CASE1/SPE1CASE1.INIT",
+      "./sample_data/SPE1CASE1/SPE1CASE1.UNRST",
+      "./sample_data/SPE1CASE1/SPE1CASE1.SMSPEC",
+      "./sample_data/SPE1CASE1/SPE1CASE1.UNSMRY",
+      "./sample_data/SPE1CASE1/SPE1CASE1.PRT",
+      "./sample_data/SPE1CASE1/SPE1CASE1.MSG",
+      "./sample_data/SPE1CASE1/SPE1CASE1.DATA",
+      "./sample_data/SPE1CASE1/SPE1_SCHEDULE.INC"
+    ]
+  },
+  {
+    id: "DEMO_waterflood",
+    name: "DEMO",
+    files: [
+      "./sample_data/DEMO/DEMO.EGRID",
+      "./sample_data/DEMO/DEMO.INIT",
+      "./sample_data/DEMO/DEMO.UNRST",
+      "./sample_data/DEMO/DEMO.SMSPEC",
+      "./sample_data/DEMO/DEMO.UNSMRY",
+      "./sample_data/DEMO/DEMO.PRT",
+      "./sample_data/DEMO/DEMO.MSG"
+    ]
+  }
+];
+
 const state = {
+  staticMode: false,
+  localCases: {},       // case_id -> parsed object from ClientEclParser (static mode)
   cases: [],
   activeCaseId: null,
   selected2DCaseIds: new Set(),
@@ -36,12 +73,122 @@ function getActiveCase() {
 }
 
 // =========================================================================
-// Sidebar Case List & Import Handlers
+// Mode Detection & Bundled Sample Preloading (for HF Static Space / GitHub Pages)
+// =========================================================================
+
+async function detectRuntimeMode() {
+  try {
+    const r = await fetch("/api/health", { cache: "no-store" });
+    if (r.ok) {
+      const j = await r.json();
+      if (j && j.status === "ok") {
+        state.staticMode = false;
+        setStatus("Connected to local Python backend.", "ok");
+        return;
+      }
+    }
+  } catch (_) {}
+
+  // No Python server -> seamless 100% browser Static Mode!
+  state.staticMode = true;
+  const folderBox = document.getElementById("localFolderBox");
+  if (folderBox) folderBox.style.display = "none";
+  setStatus("Client-Side Static Mode (100% in-browser, private local parsing).", "ok");
+
+  for (const b of BUNDLED_STATIC_CASES) {
+    try {
+      const items = [];
+      for (const url of b.files) {
+        const resp = await fetch(url);
+        if (resp.ok) {
+          items.push({ name: url.split("/").pop(), buffer: await resp.arrayBuffer() });
+        }
+      }
+      if (items.length) {
+        const parsed = window.ClientEclParser.parseCaseFiles(b.id, b.name, items, "Bundled Sample");
+        state.localCases[b.id] = parsed;
+      }
+    } catch (ex) {
+      console.warn("Could not preload sample", b.name, ex);
+    }
+  }
+}
+
+// =========================================================================
+// Unified Data Access Layer (Backend API OR Local Browser Memory)
+// =========================================================================
+
+async function fetchCasesList() {
+  if (state.staticMode) {
+    return Object.values(state.localCases).map(x => x.meta);
+  }
+  const data = await apiJson("/api/cases");
+  return data.cases || [];
+}
+
+async function fetchGrid(caseId) {
+  if (state.staticMode) return state.localCases[caseId]?.gridPayload || null;
+  return await apiJson(`/api/case/${encodeURIComponent(caseId)}/grid`);
+}
+
+async function fetchProperty(caseId, propName, kind, stepIdx) {
+  if (state.staticMode) {
+    const lc = state.localCases[caseId];
+    if (!lc) throw new Error("Case not found");
+    let vals = null, time_days = null, gmin = Infinity, gmax = -Infinity;
+    if ((kind === "static" || kind === "auto") && lc.staticProps[propName]) {
+      vals = lc.staticProps[propName];
+      for (const v of vals) if (v != null && !Number.isNaN(v)) { if (v < gmin) gmin = v; if (v > gmax) gmax = v; }
+    } else if (lc.dynamicSteps.length) {
+      const s = lc.dynamicSteps[Math.max(0, Math.min(stepIdx, lc.dynamicSteps.length - 1))];
+      vals = s.props[propName] || null;
+      time_days = s.time_days;
+      for (const st of lc.dynamicSteps) {
+        const arr = st.props[propName];
+        if (arr) for (const v of arr) if (v != null && !Number.isNaN(v)) { if (v < gmin) gmin = v; if (v > gmax) gmax = v; }
+      }
+    }
+    if (!vals) throw new Error(`Property ${propName} not found`);
+    let smin = Infinity, smax = -Infinity, sum = 0, cnt = 0;
+    for (const v of vals) if (v != null && !Number.isNaN(v)) { if (v < smin) smin = v; if (v > smax) smax = v; sum += v; cnt++; }
+    if (!cnt) { smin = 0; smax = 1; gmin = 0; gmax = 1; }
+    return {
+      name: propName, step: stepIdx, time_days,
+      min: Math.round(smin * 1e4) / 1e4, max: Math.round(smax * 1e4) / 1e4,
+      mean: Math.round((sum / Math.max(1, cnt)) * 1e4) / 1e4,
+      global_min: Math.round(gmin * 1e4) / 1e4, global_max: Math.round(gmax * 1e4) / 1e4,
+      values: vals
+    };
+  }
+  return await apiJson(
+    `/api/case/${encodeURIComponent(caseId)}/prop?name=${encodeURIComponent(propName)}&kind=${kind}&step=${stepIdx}`
+  );
+}
+
+async function fetchSummary(caseId) {
+  if (state.staticMode) return state.localCases[caseId]?.summaryPayload || null;
+  return await apiJson(`/api/case/${encodeURIComponent(caseId)}/summary`);
+}
+
+async function fetchLogs(caseId) {
+  if (state.staticMode) return { logs: state.localCases[caseId]?.logs || {} };
+  return await apiJson(`/api/case/${encodeURIComponent(caseId)}/logs`);
+}
+
+async function deleteCase(caseId) {
+  if (state.staticMode) {
+    delete state.localCases[caseId];
+    return;
+  }
+  await apiJson(`/api/case/${encodeURIComponent(caseId)}`, { method: "DELETE" });
+}
+
+// =========================================================================
+// Sidebar Case List & Selection
 // =========================================================================
 
 function renderCaseList() {
-  const list = document.getElementById("caseCount");
-  list.textContent = String(state.cases.length);
+  document.getElementById("caseCount").textContent = String(state.cases.length);
   const container = document.getElementById("caseList");
   container.innerHTML = "";
 
@@ -64,7 +211,7 @@ function renderCaseList() {
         <button class="btn btn-sm case-del-btn" data-id="${c.case_id}" title="Remove case" style="padding:1px 6px;">×</button>
       </div>
       <div style="margin-top:4px;">${badges}</div>
-      <div class="case-meta">${c.unit_system} · ${c.timesteps.length} restart steps · ${c.files.length} files</div>
+      <div class="case-meta">${c.unit_system} · ${(c.wells_3d || []).length} wells · ${c.timesteps.length} steps</div>
     `;
 
     item.addEventListener("click", () => selectActiveCase(c.case_id));
@@ -75,7 +222,7 @@ function renderCaseList() {
     });
     item.querySelector(".case-del-btn").addEventListener("click", async e => {
       e.stopPropagation();
-      await apiJson(`/api/case/${encodeURIComponent(c.case_id)}`, { method: "DELETE" });
+      await deleteCase(c.case_id);
       state.selected2DCaseIds.delete(c.case_id);
       delete state.summaryCache[c.case_id];
       await refreshCases();
@@ -86,10 +233,8 @@ function renderCaseList() {
 }
 
 async function refreshCases(autoSelectId = null) {
-  const data = await apiJson("/api/cases");
-  state.cases = data.cases || [];
+  state.cases = await fetchCasesList();
 
-  // Default: check first 2 cases for 2D comparison (e.g., SPE1CASE1 + SPE1CASE2)
   if (state.selected2DCaseIds.size === 0 && state.cases.length > 0) {
     state.cases.slice(0, 2).forEach(c => {
       if (c.has_2d) state.selected2DCaseIds.add(c.case_id);
@@ -103,9 +248,7 @@ async function refreshCases(autoSelectId = null) {
   }
 
   renderCaseList();
-  if (state.activeCaseId) {
-    await selectActiveCase(state.activeCaseId);
-  }
+  if (state.activeCaseId) await selectActiveCase(state.activeCaseId);
   await refresh2DStudio();
 }
 
@@ -122,7 +265,6 @@ async function selectActiveCase(caseId) {
   }
   banner.textContent = `Active: ${c.name} (${c.source_format} | ${c.unit_system})`;
 
-  // Populate 3D property dropdown (Dynamic + Static)
   const propSel = document.getElementById("propSelect");
   propSel.innerHTML = "";
   if (c.dynamic_properties.length) {
@@ -148,8 +290,7 @@ async function selectActiveCase(caseId) {
     propSel.appendChild(og);
   }
 
-  // Pick a great default property (SGAS for 3-phase SPE1, SWAT for waterflood, else PRESSURE/PORO)
-  const preferred = ["dynamic:SGAS", "dynamic:PRESSURE", "dynamic:SWAT", "static:PERMX", "static:PORO"];
+  const preferred = ["dynamic:SGAS", "dynamic:SWAT", "dynamic:PRESSURE", "static:PERMX", "static:PORO"];
   for (const pref of preferred) {
     if (Array.from(propSel.options).some(o => o.value === pref)) {
       propSel.value = pref;
@@ -157,17 +298,14 @@ async function selectActiveCase(caseId) {
     }
   }
 
-  // Configure timestep slider
   const stepSlider = document.getElementById("stepSlider");
   const maxStep = Math.max(0, c.timesteps.length - 1);
   stepSlider.max = String(maxStep);
-  // Start at middle/final step for dynamic visualization so gas/water front is immediately visible!
   state.currentStep = maxStep > 0 ? Math.min(maxStep, Math.ceil(maxStep * 0.6)) : 0;
   stepSlider.value = String(state.currentStep);
 
-  // Load 3D grid geometry & initial property
   if (c.has_3d) {
-    const grid = await apiJson(`/api/case/${encodeURIComponent(c.case_id)}/grid`);
+    const grid = await fetchGrid(c.case_id);
     state.currentGrid = grid;
     viewer3d.setGrid(grid);
 
@@ -181,7 +319,6 @@ async function selectActiveCase(caseId) {
     document.getElementById("lblJMax").textContent = String(grid.ny);
     document.getElementById("lblKFilter").textContent = "All";
 
-    // Adjust default Z exaggeration automatically based on reservoir aspect ratio
     const dxSpan = Math.max(1, grid.bounds.xmax - grid.bounds.xmin);
     const dzSpan = Math.max(1, grid.bounds.zmax - grid.bounds.zmin);
     const autoZ = Math.max(2, Math.min(40, Math.round((dxSpan / dzSpan) * 0.25)));
@@ -189,7 +326,6 @@ async function selectActiveCase(caseId) {
     document.getElementById("slZExag").value = String(autoZ);
     document.getElementById("lblZExag").textContent = `${autoZ}x`;
 
-    // Render 3D wells summary card
     const wellBox = document.getElementById("wellList3d");
     if (grid.wells && grid.wells.length) {
       wellBox.innerHTML = grid.wells.map(w => {
@@ -200,7 +336,7 @@ async function selectActiveCase(caseId) {
         return `<div><span style="color:${col};font-weight:700;">${isInj ? "▲" : "●"} ${w.name}</span> (${isInj ? w.fluid + " INJ" : "PROD"}) @ (${w.head_i + 1},${w.head_j + 1}) · ${kRange}</div>`;
       }).join("");
     } else {
-      wellBox.textContent = "No 3D well trajectories detected (upload .UNRST with ZWEL/IWEL/ICON or .DATA deck).";
+      wellBox.textContent = "No 3D well trajectories detected (include .UNRST with ZWEL/IWEL/ICON or .DATA deck).";
     }
 
     await load3DProperty();
@@ -221,9 +357,7 @@ async function load3DProperty() {
   const [kind, propName] = selVal.split(":");
   state.currentPropName = propName;
 
-  const data = await apiJson(
-    `/api/case/${encodeURIComponent(c.case_id)}/prop?name=${encodeURIComponent(propName)}&kind=${kind}&step=${state.currentStep}`
-  );
+  const data = await fetchProperty(c.case_id, propName, kind, state.currentStep);
   state.currentProp = data;
   viewer3d.setProperty(data);
 
@@ -243,9 +377,7 @@ async function load3DProperty() {
     All-Step : [${data.global_min.toLocaleString()} .. ${data.global_max.toLocaleString()}]
   `;
 
-  if (viewer3d.selectedCellIdx !== null) {
-    updateCellInspector(viewer3d.selectedCellIdx);
-  }
+  if (viewer3d.selectedCellIdx !== null) updateCellInspector(viewer3d.selectedCellIdx);
 }
 
 function updateCellInspector(cellIdx) {
@@ -276,9 +408,10 @@ async function refresh2DStudio() {
     const c = state.cases.find(x => x.case_id === cid);
     if (!c || !c.has_2d) continue;
     if (!state.summaryCache[cid]) {
-      state.summaryCache[cid] = await apiJson(`/api/case/${encodeURIComponent(cid)}/summary`);
+      const s = await fetchSummary(cid);
+      if (s) state.summaryCache[cid] = s;
     }
-    summaries.push(state.summaryCache[cid]);
+    if (state.summaryCache[cid]) summaries.push(state.summaryCache[cid]);
   }
   studio2d.setData(summaries);
   renderVectorPicker(summaries);
@@ -342,7 +475,7 @@ async function loadLogsForActiveCase() {
     return;
   }
   sum.textContent = `Files: ${c.files.join(", ")}`;
-  const data = await apiJson(`/api/case/${encodeURIComponent(c.case_id)}/logs`);
+  const data = await fetchLogs(c.case_id);
   const logs = data.logs || {};
   const names = Object.keys(logs);
   if (!names.length) {
@@ -360,7 +493,7 @@ async function loadLogsForActiveCase() {
 }
 
 // =========================================================================
-// Upload & Folder Import
+// Import & Upload (Works in BOTH Python Backend Mode & 100% Static Mode!)
 // =========================================================================
 
 async function handleFolderImport() {
@@ -386,10 +519,49 @@ async function handleFolderImport() {
 
 async function handleFileUpload(fileList) {
   if (!fileList || !fileList.length) return;
-  setStatus(`Uploading ${fileList.length} file(s)...`);
+  const recognizedRe = /\.(egrid|grid|init|unrst|rst|x\d{4}|smspec|unsmry|smry|rsm|csv|prt|msg|data|inc)$/i;
+  const files = Array.from(fileList).filter(f => recognizedRe.test(f.name));
+  if (!files.length) {
+    setStatus("No recognized ECLIPSE/INTERSECT files selected.", "err");
+    return;
+  }
+
+  setStatus(`Parsing ${files.length} file(s)...`);
   try {
+    if (state.staticMode) {
+      // Group files by stem (excluding shared *.INC helper files which attach to every case)
+      const sharedInc = [];
+      const groups = new Map();
+      for (const f of files) {
+        const buf = await f.arrayBuffer();
+        if (/\.inc$/i.test(f.name)) {
+          sharedInc.push({ name: f.name, buffer: buf });
+          continue;
+        }
+        const stem = f.name.replace(/\.[^.]+$/, "");
+        if (!groups.has(stem)) groups.set(stem, []);
+        groups.get(stem).push({ name: f.name, buffer: buf });
+      }
+      let firstId = null;
+      let count = 0;
+      for (const [stem, items] of groups.entries()) {
+        const cid = `${stem}_${Math.random().toString(36).slice(2, 8)}`;
+        const parsed = window.ClientEclParser.parseCaseFiles(cid, stem, [...items, ...sharedInc], "Browser Local");
+        if (parsed.meta.has_3d || parsed.meta.has_2d) {
+          state.localCases[cid] = parsed;
+          if (!firstId) firstId = cid;
+          if (parsed.meta.has_2d) state.selected2DCaseIds.add(cid);
+          count++;
+        }
+      }
+      setStatus(`Loaded ${count} case(s) locally in browser (zero upload).`, "ok");
+      await refreshCases(firstId);
+      return;
+    }
+
+    // Python Backend Upload
     const files_b64 = [];
-    for (const f of fileList) {
+    for (const f of files) {
       const buf = await f.arrayBuffer();
       const bytes = new Uint8Array(buf);
       let bin = "";
@@ -399,7 +571,7 @@ async function handleFileUpload(fileList) {
       }
       files_b64.push({ name: f.name, content_b64: btoa(bin) });
     }
-    const baseName = fileList[0].name.replace(/\.[^.]+$/, "") || "UploadedCase";
+    const baseName = files[0].name.replace(/\.[^.]+$/, "") || "UploadedCase";
     const res = await apiJson("/api/upload", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -412,7 +584,7 @@ async function handleFileUpload(fileList) {
     setStatus(`Uploaded & parsed ${res.loaded.length} case(s).`, "ok");
     await refreshCases(firstId);
   } catch (ex) {
-    setStatus(`Upload failed: ${ex.message}`, "err");
+    setStatus(`Import failed: ${ex.message}`, "err");
   }
 }
 
@@ -459,7 +631,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("chartReadout")
   );
 
-  // Tabs
   document.querySelectorAll(".tab-btn").forEach(btn => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
@@ -470,18 +641,20 @@ window.addEventListener("DOMContentLoaded", async () => {
     });
   });
 
-  // Theme toggle
   document.getElementById("btnTheme").addEventListener("click", () => {
     document.body.classList.toggle("light");
     viewer3d.render();
     studio2d.render();
   });
 
-  // Folder import & drag-drop upload
   document.getElementById("btnLoadDir").addEventListener("click", handleFolderImport);
   document.getElementById("dirPathInput").addEventListener("keydown", e => {
     if (e.key === "Enter") handleFolderImport();
   });
+
+  const folderIn = document.getElementById("folderUploadInput");
+  document.getElementById("btnPickFolder").addEventListener("click", () => folderIn.click());
+  folderIn.addEventListener("change", e => handleFileUpload(e.target.files));
 
   const dz = document.getElementById("dropZone");
   const fileIn = document.getElementById("fileUploadInput");
@@ -495,7 +668,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     handleFileUpload(e.dataTransfer.files);
   });
 
-  // 3D Controls
   document.getElementById("propSelect").addEventListener("change", load3DProperty);
   document.getElementById("cmapSelect").addEventListener("change", e => {
     viewer3d.colormap = e.target.value;
@@ -561,7 +733,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     viewer3d.render();
   });
 
-  // 2D Controls
   document.querySelectorAll(".preset-btn").forEach(btn => {
     btn.addEventListener("click", () => {
       studio2d.preset = btn.dataset.preset;
@@ -584,5 +755,6 @@ window.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("btnExportCsv").addEventListener("click", () => studio2d.exportCsv());
   document.getElementById("btnExportSvg").addEventListener("click", () => studio2d.exportSvg());
 
+  await detectRuntimeMode();
   await refreshCases();
 });
