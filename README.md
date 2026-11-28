@@ -1,3 +1,15 @@
+---
+title: ResViz
+emoji: 🛢️
+colorFrom: blue
+colorTo: indigo
+sdk: docker
+app_port: 7860
+pinned: false
+license: mit
+short_description: Interactive 3D & 2D ECLIPSE / INTERSECT Reservoir Visualizer
+---
+
 # ResViz — Open-Source 3D & 2D Reservoir Simulation Visualizer
 
 A zero-dependency, interactive web dashboard for visualizing **ECLIPSE** and **INTERSECT** reservoir simulation outputs—featuring **3D reservoir models with wellbores & perforations** and a **2D multi-case simulation curves studio**.
