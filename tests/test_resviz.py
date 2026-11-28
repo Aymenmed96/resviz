@@ -111,11 +111,14 @@ class TestResVizEndToEnd(unittest.TestCase):
         self.assertIn("SGAS", c1["dynamic_properties"])
         self.assertIn("RS", c1["dynamic_properties"])
 
-        # 3D Grid API (including 3D well trajectories & completions)
+        # 3D Grid API (including 3D well trajectories, completions, and binary CPG endpoint)
         st_g, grid = self.client.request(f"/api/case/{cid}/grid")
         self.assertEqual(st_g, 200)
+        self.assertTrue(grid["is_corner_point"])
         self.assertEqual(len(grid["centers"]), 300)
         self.assertEqual(len(grid["sizes"]), 300)
+        st_cpg, _cpg_raw = self.client.request(f"/api/case/{cid}/cpg")
+        self.assertEqual(st_cpg, 200)
         self.assertEqual(len(grid["wells"]), 2)
         wmap = {w["name"]: w for w in grid["wells"]}
         self.assertEqual(wmap["INJ"]["well_type"], "INJE")
