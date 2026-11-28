@@ -1,12 +1,18 @@
 /**
- * ResViz Interactive 3D Reservoir Viewer & 2D Layer Map Engine (Zero Dependencies).
+ * ResViz Interactive 3D Corner-Point Grid (WebGL) & 2D Map Engine (Zero Dependencies).
  *
  * Features:
- *  - Perspective 3D hexahedral block renderer with depth sorting & directional face lighting
- *  - Smooth Orbit (left-drag), Pan (right/Shift-drag), Zoom (wheel)
- *  - Vertical Z-Exaggeration, Exploded K-Layer separation, I/J/K slicing, min-value cutoff
- *  - 6 Scientific colormaps (Turbo, Viridis, Plasma, Inferno, Jet, Coolwarm)
- *  - Click-to-inspect cell picking in both 3D perspective and 2D I-J layer map modes
+ *  - Hardware-accelerated WebGL 1.0 Corner-Point Grid (COORD + ZCORN) 3D renderer:
+ *      * Exact 8-corner hexahedral geometry per cell (slanted pillars, faults, pinchouts, rotated UTM grids)
+ *      * Automatic exposed-face & fault-throw extraction (full 1:1 resolution on 340k+ cell models at 60 FPS)
+ *      * Hardware depth buffer + two-sided directional surface-normal lighting (handles LH & RH Petrel grids)
+ *      * GPU wireframe overlay along true corner-point cell edges
+ *      * GPU 1-pixel Color-ID picking for exact click-to-inspect across 340k+ cells
+ *      * Seamless 2D Canvas fallback if WebGL is unavailable
+ *  - Crisp 2D HUD Overlay synchronized to the exact 3D projection:
+ *      * 3D Wellbores, Perforation sleeves, Floating Wellhead labels, Selected Cell highlight, Axis Triad
+ *  - True Corner-Point 2D Layer Map (I-J):
+ *      * Plots exact 4-corner real-world (X, Y) polygons preserving grid rotation, variable cell sizes & faults
  */
 
 const COLORMAPS = {
@@ -50,6 +56,213 @@ function sampleColormap(name, t) {
   ];
 }
 
+// =========================================================================
+// WebGL Shaders (Main Lit CPG Mesh, Wireframe Lines, and 24-bit ID Picking)
+// =========================================================================
+
+const VS_MESH = `
+  attribute vec3 aPos;
+  attribute vec3 aNorm;
+  attribute vec3 aColor;
+
+  uniform float uZExag;
+  uniform vec2 uYaw;    // (cosYaw, sinYaw)
+  uniform vec2 uPitch;  // (cosPitch, sinPitch)
+  uniform float uCamDist;
+  uniform float uFocal;
+  uniform vec2 uScreenCenter;
+  uniform vec2 uViewport;
+
+  varying vec3 vColor;
+  varying vec3 vCamNormal;
+
+  void main() {
+    vec3 p = vec3(aPos.x, aPos.y, aPos.z * uZExag);
+    float rx = p.x * uYaw.x - p.y * uYaw.y;
+    float ry = p.x * uYaw.y + p.y * uYaw.x;
+    float rz = p.z;
+
+    float cx = rx;
+    float cyCam = ry * uPitch.y + rz * uPitch.x;
+    float czCam = ry * uPitch.x - rz * uPitch.y + uCamDist;
+
+    // Transform surface normal (inverse-transpose scaling on Z by 1/uZExag)
+    vec3 n = normalize(vec3(aNorm.x, aNorm.y, aNorm.z / max(0.001, uZExag)));
+    float nrx = n.x * uYaw.x - n.y * uYaw.y;
+    float nry = n.x * uYaw.y + n.y * uYaw.x;
+    float nrz = n.z;
+    vCamNormal = normalize(vec3(nrx, nry * uPitch.y + nrz * uPitch.x, nry * uPitch.x - nrz * uPitch.y));
+    vColor = aColor;
+
+    float invZ = uFocal / max(0.08, czCam);
+    float sx = uScreenCenter.x + cx * invZ;
+    float sy = uScreenCenter.y - cyCam * invZ;
+
+    float ndcX = (sx / uViewport.x) * 2.0 - 1.0;
+    float ndcY = 1.0 - (sy / uViewport.y) * 2.0;
+
+    // Perspective-correct clip-space depth mapping czCam in [0.05, 40.0] -> [-1, 1]
+    float nearP = 0.05;
+    float farP = 40.0;
+    float zClip = ((farP + nearP) * czCam - 2.0 * farP * nearP) / (farP - nearP);
+    float wClip = max(0.05, czCam);
+
+    gl_Position = vec4(ndcX * wClip, ndcY * wClip, zClip, wClip);
+  }
+`;
+
+const FS_MESH = `
+  precision mediump float;
+  varying vec3 vColor;
+  varying vec3 vCamNormal;
+
+  void main() {
+    // Two-sided normal guarantees correct lighting for both LH and RH Petrel/ECLIPSE grids
+    vec3 N = normalize(gl_FrontFacing ? vCamNormal : -vCamNormal);
+    vec3 keyLight = normalize(vec3(0.35, 0.72, -0.60));
+    vec3 fillLight = normalize(vec3(-0.55, -0.30, -0.78));
+    float diff1 = max(0.0, dot(N, keyLight));
+    float diff2 = max(0.0, dot(N, fillLight));
+    float shade = 0.42 + 0.46 * diff1 + 0.22 * diff2;
+    gl_FragColor = vec4(clamp(vColor * shade, 0.0, 1.0), 1.0);
+  }
+`;
+
+const VS_WIRE = `
+  attribute vec3 aPos;
+  uniform float uZExag;
+  uniform vec2 uYaw;
+  uniform vec2 uPitch;
+  uniform float uCamDist;
+  uniform float uFocal;
+  uniform vec2 uScreenCenter;
+  uniform vec2 uViewport;
+
+  void main() {
+    vec3 p = vec3(aPos.x, aPos.y, aPos.z * uZExag);
+    float rx = p.x * uYaw.x - p.y * uYaw.y;
+    float ry = p.x * uYaw.y + p.y * uYaw.x;
+    float rz = p.z;
+    float cx = rx;
+    float cyCam = ry * uPitch.y + rz * uPitch.x;
+    float czCam = ry * uPitch.x - rz * uPitch.y + uCamDist;
+
+    float invZ = uFocal / max(0.08, czCam);
+    float sx = uScreenCenter.x + cx * invZ;
+    float sy = uScreenCenter.y - cyCam * invZ;
+    float ndcX = (sx / uViewport.x) * 2.0 - 1.0;
+    float ndcY = 1.0 - (sy / uViewport.y) * 2.0;
+
+    float nearP = 0.05;
+    float farP = 40.0;
+    // Slight depth bias toward camera so wireframe edges don't Z-fight
+    float czBias = max(0.05, czCam - 0.0025);
+    float zClip = ((farP + nearP) * czBias - 2.0 * farP * nearP) / (farP - nearP);
+    float wClip = czBias;
+    gl_Position = vec4(ndcX * wClip, ndcY * wClip, zClip, wClip);
+  }
+`;
+
+const FS_WIRE = `
+  precision mediump float;
+  uniform vec4 uWireColor;
+  void main() { gl_FragColor = uWireColor; }
+`;
+
+const VS_PICK = `
+  attribute vec3 aPos;
+  attribute vec3 aPickId;
+  uniform float uZExag;
+  uniform vec2 uYaw;
+  uniform vec2 uPitch;
+  uniform float uCamDist;
+  uniform float uFocal;
+  uniform vec2 uScreenCenter;
+  uniform vec2 uViewport;
+  varying vec3 vPickId;
+
+  void main() {
+    vec3 p = vec3(aPos.x, aPos.y, aPos.z * uZExag);
+    float rx = p.x * uYaw.x - p.y * uYaw.y;
+    float ry = p.x * uYaw.y + p.y * uYaw.x;
+    float rz = p.z;
+    float cx = rx;
+    float cyCam = ry * uPitch.y + rz * uPitch.x;
+    float czCam = ry * uPitch.x - rz * uPitch.y + uCamDist;
+    float invZ = uFocal / max(0.08, czCam);
+    float sx = uScreenCenter.x + cx * invZ;
+    float sy = uScreenCenter.y - cyCam * invZ;
+    float ndcX = (sx / uViewport.x) * 2.0 - 1.0;
+    float ndcY = 1.0 - (sy / uViewport.y) * 2.0;
+    float nearP = 0.05;
+    float farP = 40.0;
+    float zClip = ((farP + nearP) * czCam - 2.0 * farP * nearP) / (farP - nearP);
+    float wClip = max(0.05, czCam);
+    vPickId = aPickId;
+    gl_Position = vec4(ndcX * wClip, ndcY * wClip, zClip, wClip);
+  }
+`;
+
+const FS_PICK = `
+  precision mediump float;
+  varying vec3 vPickId;
+  void main() { gl_FragColor = vec4(vPickId, 1.0); }
+`;
+
+// =========================================================================
+// Corner-Point Grid Exact 8-Corner Evaluator
+// =========================================================================
+
+function evalCpgCorners(coord, zcorn, nx, ny, i, j, k, zShift, out8x3) {
+  const nx1 = nx + 1;
+  const nx2 = 2 * nx;
+  const ls = 4 * nx * ny;
+  const tb = (2 * k) * ls;
+  const bb = (2 * k + 1) * ls;
+  const r0 = (2 * j) * nx2 + 2 * i;
+  const r1 = (2 * j + 1) * nx2 + 2 * i;
+
+  const p0 = 6 * (i + nx1 * j);
+  const p1 = p0 + 6;
+  const p3 = 6 * (i + nx1 * (j + 1));
+  const p2 = p3 + 6;
+
+  // Unrolled zero-allocation pillar interpolation for all 8 corners (0..3 top, 4..7 bottom)
+  let pb, zRaw, x1, y1, z1, dz, t;
+  // Corner 0 (top i,j)
+  pb = p0; zRaw = zcorn[tb + r0]; x1 = coord[pb]; y1 = coord[pb + 1]; z1 = coord[pb + 2]; dz = coord[pb + 5] - z1;
+  t = (dz > 1e-7 || dz < -1e-7) ? (zRaw - z1) / dz : 0;
+  out8x3[0] = x1 + t * (coord[pb + 3] - x1); out8x3[1] = y1 + t * (coord[pb + 4] - y1); out8x3[2] = zRaw + zShift;
+  // Corner 4 (bot i,j)
+  zRaw = zcorn[bb + r0]; t = (dz > 1e-7 || dz < -1e-7) ? (zRaw - z1) / dz : 0;
+  out8x3[12] = x1 + t * (coord[pb + 3] - x1); out8x3[13] = y1 + t * (coord[pb + 4] - y1); out8x3[14] = zRaw + zShift;
+
+  // Corner 1 (top i+1,j) & Corner 5 (bot i+1,j)
+  pb = p1; zRaw = zcorn[tb + r0 + 1]; x1 = coord[pb]; y1 = coord[pb + 1]; z1 = coord[pb + 2]; dz = coord[pb + 5] - z1;
+  t = (dz > 1e-7 || dz < -1e-7) ? (zRaw - z1) / dz : 0;
+  out8x3[3] = x1 + t * (coord[pb + 3] - x1); out8x3[4] = y1 + t * (coord[pb + 4] - y1); out8x3[5] = zRaw + zShift;
+  zRaw = zcorn[bb + r0 + 1]; t = (dz > 1e-7 || dz < -1e-7) ? (zRaw - z1) / dz : 0;
+  out8x3[15] = x1 + t * (coord[pb + 3] - x1); out8x3[16] = y1 + t * (coord[pb + 4] - y1); out8x3[17] = zRaw + zShift;
+
+  // Corner 2 (top i+1,j+1) & Corner 6 (bot i+1,j+1)
+  pb = p2; zRaw = zcorn[tb + r1 + 1]; x1 = coord[pb]; y1 = coord[pb + 1]; z1 = coord[pb + 2]; dz = coord[pb + 5] - z1;
+  t = (dz > 1e-7 || dz < -1e-7) ? (zRaw - z1) / dz : 0;
+  out8x3[6] = x1 + t * (coord[pb + 3] - x1); out8x3[7] = y1 + t * (coord[pb + 4] - y1); out8x3[8] = zRaw + zShift;
+  zRaw = zcorn[bb + r1 + 1]; t = (dz > 1e-7 || dz < -1e-7) ? (zRaw - z1) / dz : 0;
+  out8x3[18] = x1 + t * (coord[pb + 3] - x1); out8x3[19] = y1 + t * (coord[pb + 4] - y1); out8x3[20] = zRaw + zShift;
+
+  // Corner 3 (top i,j+1) & Corner 7 (bot i,j+1)
+  pb = p3; zRaw = zcorn[tb + r1]; x1 = coord[pb]; y1 = coord[pb + 1]; z1 = coord[pb + 2]; dz = coord[pb + 5] - z1;
+  t = (dz > 1e-7 || dz < -1e-7) ? (zRaw - z1) / dz : 0;
+  out8x3[9] = x1 + t * (coord[pb + 3] - x1); out8x3[10] = y1 + t * (coord[pb + 4] - y1); out8x3[11] = zRaw + zShift;
+  zRaw = zcorn[bb + r1]; t = (dz > 1e-7 || dz < -1e-7) ? (zRaw - z1) / dz : 0;
+  out8x3[21] = x1 + t * (coord[pb + 3] - x1); out8x3[22] = y1 + t * (coord[pb + 4] - y1); out8x3[23] = zRaw + zShift;
+}
+
+// =========================================================================
+// Main Viewer Class
+// =========================================================================
+
 class ReservoirViewer3D {
   constructor(canvas, colorbarCanvas, onSelectCell) {
     this.canvas = canvas;
@@ -57,13 +270,28 @@ class ReservoirViewer3D {
     this.cbCanvas = colorbarCanvas;
     this.onSelectCell = onSelectCell;
 
+    // Position the 2D HUD canvas above a dedicated WebGL canvas inside .canvas-wrap
+    this.canvas.style.position = "relative";
+    this.canvas.style.zIndex = "2";
+    this.glCanvas = document.createElement("canvas");
+    this.glCanvas.style.position = "absolute";
+    this.glCanvas.style.inset = "0";
+    this.glCanvas.style.width = "100%";
+    this.glCanvas.style.height = "100%";
+    this.glCanvas.style.zIndex = "1";
+    this.glCanvas.style.pointerEvents = "none";
+    this.canvas.parentElement.insertBefore(this.glCanvas, this.canvas);
+
+    this.gl = null;
+    this._initWebGL();
+
     this.grid = null;
     this.propData = null;
-    this.colormap = "turbo";
+    this._colormap = "turbo";
     this.renderMode = "3d"; // "3d" | "2d_ij"
     this.wireframe = true;
     this.showWells = true;
-    this.lockGlobalScale = true;
+    this._lockGlobalScale = true;
 
     // Camera state
     this.yaw = -0.68;
@@ -72,21 +300,125 @@ class ReservoirViewer3D {
     this.panX = 0;
     this.panY = 0;
 
-    // Geometry / Filter state
+    // Geometry / Filter state (mesh-rebuilding properties use getters/setters to mark dirty)
     this.zExag = 12;
-    this.explodePct = 0;
-    this.iMax = 9999;
-    this.jMax = 9999;
-    this.kFilter = 0; // 0 = all layers, 1..nz = specific layer
-    this.cutMinPct = 0;
+    this._explodePct = 0;
+    this._iMax = 9999;
+    this._jMax = 9999;
+    this._kFilter = 0;
+    this._cutMinPct = 0;
 
     this.selectedCellIdx = null;
-    this._hitPolys = []; // [{cellIdx, poly: [[x,y],...]}] sorted back-to-front for picking
+    this._hitPolys = [];
     this._isDragging = false;
+
+    // GPU mesh cache stats
+    this._meshDirty = true;
+    this._triVertCount = 0;
+    this._wireVertCount = 0;
+    this._exposedFaceCount = 0;
+    this._faultFaceCount = 0;
+    this._meshBuildMs = 0;
 
     this._bindEvents();
     this.resize();
     window.addEventListener("resize", () => this.resize());
+  }
+
+  // Dirty-tracking accessors so camera drag / Z-Exag NEVER rebuilds the GPU mesh!
+  get colormap() { return this._colormap; }
+  set colormap(v) { if (this._colormap !== v) { this._colormap = v; this._meshDirty = true; } }
+
+  get lockGlobalScale() { return this._lockGlobalScale; }
+  set lockGlobalScale(v) { if (this._lockGlobalScale !== v) { this._lockGlobalScale = v; this._meshDirty = true; } }
+
+  get explodePct() { return this._explodePct; }
+  set explodePct(v) { if (this._explodePct !== v) { this._explodePct = v; this._meshDirty = true; } }
+
+  get iMax() { return this._iMax; }
+  set iMax(v) { if (this._iMax !== v) { this._iMax = v; this._meshDirty = true; } }
+
+  get jMax() { return this._jMax; }
+  set jMax(v) { if (this._jMax !== v) { this._jMax = v; this._meshDirty = true; } }
+
+  get kFilter() { return this._kFilter; }
+  set kFilter(v) { if (this._kFilter !== v) { this._kFilter = v; this._meshDirty = true; } }
+
+  get cutMinPct() { return this._cutMinPct; }
+  set cutMinPct(v) { if (this._cutMinPct !== v) { this._cutMinPct = v; this._meshDirty = true; } }
+
+  _initWebGL() {
+    try {
+      const opts = { antialias: true, alpha: true, preserveDrawingBuffer: true };
+      const gl = this.glCanvas.getContext("webgl", opts) || this.glCanvas.getContext("experimental-webgl", opts);
+      if (!gl) return;
+      const compile = (type, src) => {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          console.warn("WebGL shader error:", gl.getShaderInfoLog(sh));
+          return null;
+        }
+        return sh;
+      };
+      const link = (vsSrc, fsSrc) => {
+        const vs = compile(gl.VERTEX_SHADER, vsSrc);
+        const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+        if (!vs || !fs) return null;
+        const p = gl.createProgram();
+        gl.attachShader(p, vs);
+        gl.attachShader(p, fs);
+        gl.linkProgram(p);
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+          console.warn("WebGL link error:", gl.getProgramInfoLog(p));
+          return null;
+        }
+        return p;
+      };
+
+      const progMesh = link(VS_MESH, FS_MESH);
+      const progWire = link(VS_WIRE, FS_WIRE);
+      const progPick = link(VS_PICK, FS_PICK);
+      if (!progMesh || !progWire || !progPick) return;
+
+      this.gl = gl;
+      this._glProg = { mesh: progMesh, wire: progWire, pick: progPick };
+      this._glBuf = {
+        pos: gl.createBuffer(),
+        norm: gl.createBuffer(),
+        col: gl.createBuffer(),
+        pick: gl.createBuffer(),
+        wire: gl.createBuffer()
+      };
+
+      const getUniforms = (p) => ({
+        uZExag: gl.getUniformLocation(p, "uZExag"),
+        uYaw: gl.getUniformLocation(p, "uYaw"),
+        uPitch: gl.getUniformLocation(p, "uPitch"),
+        uCamDist: gl.getUniformLocation(p, "uCamDist"),
+        uFocal: gl.getUniformLocation(p, "uFocal"),
+        uScreenCenter: gl.getUniformLocation(p, "uScreenCenter"),
+        uViewport: gl.getUniformLocation(p, "uViewport"),
+        uWireColor: gl.getUniformLocation(p, "uWireColor")
+      });
+      this._glUni = {
+        mesh: getUniforms(progMesh),
+        wire: getUniforms(progWire),
+        pick: getUniforms(progPick)
+      };
+      this._glAttr = {
+        meshPos: gl.getAttribLocation(progMesh, "aPos"),
+        meshNorm: gl.getAttribLocation(progMesh, "aNorm"),
+        meshCol: gl.getAttribLocation(progMesh, "aColor"),
+        wirePos: gl.getAttribLocation(progWire, "aPos"),
+        pickPos: gl.getAttribLocation(progPick, "aPos"),
+        pickId: gl.getAttribLocation(progPick, "aPickId")
+      };
+    } catch (ex) {
+      console.warn("WebGL init skipped, falling back to 2D Canvas:", ex);
+      this.gl = null;
+    }
   }
 
   _isFlatCoords(g) {
@@ -106,24 +438,30 @@ class ReservoirViewer3D {
   resize() {
     const rect = this.canvas.parentElement.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.canvas.width = Math.max(300, Math.floor(rect.width * dpr));
-    this.canvas.height = Math.max(300, Math.floor(rect.height * dpr));
+    const W = Math.max(300, Math.floor(rect.width * dpr));
+    const H = Math.max(300, Math.floor(rect.height * dpr));
+    this.canvas.width = W;
+    this.canvas.height = H;
+    this.glCanvas.width = W;
+    this.glCanvas.height = H;
     this.dpr = dpr;
     this.render();
   }
 
   setGrid(grid) {
     this.grid = grid;
-    this.propData = null; // Never leak stale property values from a previous case!
-    this.iMax = grid.nx;
-    this.jMax = grid.ny;
-    this.kFilter = 0;
+    this.propData = null; // Never leak stale property values from a previous case
+    this._iMax = grid.nx;
+    this._jMax = grid.ny;
+    this._kFilter = 0;
     this.selectedCellIdx = null;
+    this._meshDirty = true;
     this.resetCamera();
   }
 
   setProperty(propData) {
     this.propData = propData;
+    this._meshDirty = true;
     this.drawColorbar();
     this.render();
   }
@@ -185,23 +523,25 @@ class ReservoirViewer3D {
       if (dragging) {
         dragging = false;
         this._isDragging = false;
-        if (moved) this.render(); // Snap to crisp full-detail render after drag
+        if (moved && !this.gl) this.render();
       }
     });
 
     this.canvas.addEventListener("wheel", e => {
       e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.10 : 0.91;
-      this.zoom = Math.max(0.25, Math.min(6.0, this.zoom * factor));
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      this.zoom = Math.max(0.2, Math.min(12.0, this.zoom * factor));
       this.render();
     }, { passive: false });
 
     this.canvas.addEventListener("click", e => {
-      if (moved || !this.grid) return;
+      if (moved || !this.grid || !this.propData) return;
       const rect = this.canvas.getBoundingClientRect();
       const mx = (e.clientX - rect.left) * this.dpr;
       const my = (e.clientY - rect.top) * this.dpr;
-      const hit = this._pickCell(mx, my);
+      const hit = (this.renderMode === "3d" && this.gl && this._triVertCount > 0)
+        ? this._pickCellWebGL(mx, my)
+        : this._pickCell2D(mx, my);
       if (hit !== null) {
         this.selectedCellIdx = hit;
         this.render();
@@ -210,8 +550,7 @@ class ReservoirViewer3D {
     });
   }
 
-  _pickCell(px, py) {
-    // _hitPolys is stored back-to-front; iterate backwards to pick front-most visible cell
+  _pickCell2D(px, py) {
     for (let idx = this._hitPolys.length - 1; idx >= 0; idx--) {
       const item = this._hitPolys[idx];
       if (this._pointInPoly(px, py, item.poly)) return item.cellIdx;
@@ -254,6 +593,40 @@ class ReservoirViewer3D {
     document.getElementById("cbMin").textContent = fmt(lo);
   }
 
+  _getCameraParams(W, H) {
+    const b = this.grid.bounds;
+    const cx0 = 0.5 * (b.xmin + b.xmax);
+    const cy0 = 0.5 * (b.ymin + b.ymax);
+    const cz0 = 0.5 * (b.zmin + b.zmax);
+    const spanXY = Math.max(1e-3, Math.max(b.xmax - b.xmin, b.ymax - b.ymin));
+    const normScale = 2.0 / spanXY;
+    const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
+    const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
+    const camDist = 4.2;
+    const focal = Math.min(W, H) * 0.92 * this.zoom;
+    const screenCX = (W - 60 * this.dpr) * 0.5 + this.panX * this.dpr;
+    const screenCY = H * 0.52 + this.panY * this.dpr;
+    return { cx0, cy0, cz0, normScale, cy, sy, cp, sp, camDist, focal, screenCX, screenCY };
+  }
+
+  _makeProjector(cam) {
+    const { cx0, cy0, cz0, normScale, cy, sy, cp, sp, camDist, focal, screenCX, screenCY } = cam;
+    const zExag = this.zExag;
+    return (wx, wy, wz) => {
+      const nx = (wx - cx0) * normScale;
+      const ny = (wy - cy0) * normScale;
+      const nz = -(wz - cz0) * normScale * zExag;
+      const rx = nx * cy - ny * sy;
+      const ry = nx * sy + ny * cy;
+      const rz = nz;
+      const cx = rx;
+      const cyCam = ry * sp + rz * cp;
+      const czCam = ry * cp - rz * sp + camDist;
+      const invZ = focal / Math.max(0.08, czCam);
+      return [screenCX + cx * invZ, screenCY - cyCam * invZ, czCam];
+    };
+  }
+
   render() {
     const ctx = this.ctx;
     const W = this.canvas.width, H = this.canvas.height;
@@ -261,6 +634,9 @@ class ReservoirViewer3D {
     this._hitPolys = [];
 
     if (!this.grid || !this.propData) {
+      if (this.gl) {
+        this.glCanvas.style.display = "none";
+      }
       ctx.fillStyle = "#94a3b8";
       ctx.font = `${14 * this.dpr}px Segoe UI`;
       ctx.textAlign = "center";
@@ -269,110 +645,36 @@ class ReservoirViewer3D {
     }
 
     if (this.renderMode === "2d_ij") {
+      this.glCanvas.style.display = "none";
       this._render2DLayerMap(ctx, W, H);
+    } else if (this.gl) {
+      this.glCanvas.style.display = "block";
+      this._render3DWebGL(ctx, W, H);
     } else {
-      this._render3DPerspective(ctx, W, H);
+      this.glCanvas.style.display = "none";
+      this._render3DFallback2D(ctx, W, H);
     }
   }
 
-  _render2DLayerMap(ctx, W, H) {
+  // =========================================================================
+  // WebGL Corner-Point Grid Mesh Builder (Exact COORD + ZCORN + Fault Faces)
+  // =========================================================================
+
+  _rebuildWebGLMesh() {
+    const t0 = performance.now();
+    const gl = this.gl;
     const g = this.grid;
     const vals = this.propData.values;
     const [lo, hi] = this.getScaleBounds();
-    const kLayer = this.kFilter > 0 ? Math.min(g.nz - 1, this.kFilter - 1) : 0;
-    const cutVal = lo + (this.cutMinPct / 100) * (hi - lo);
+    const invSpan = 1.0 / Math.max(1e-12, hi - lo);
+    const cutVal = this._cutMinPct <= 0 ? -Infinity : (lo + (this._cutMinPct / 100) * (hi - lo));
 
-    const margin = 52 * this.dpr;
-    const availW = W - margin * 2 - 70 * this.dpr;
-    const availH = H - margin * 2;
-    const cellPx = Math.min(availW / g.nx, availH / g.ny) * this.zoom;
-    const ox = (W - 70 * this.dpr - cellPx * g.nx) / 2 + this.panX * this.dpr;
-    const oy = (H - cellPx * g.ny) / 2 + this.panY * this.dpr;
-
-    ctx.font = `${12 * this.dpr}px Consolas`;
-    ctx.fillStyle = "#94a3b8";
-    ctx.textAlign = "left";
-    ctx.fillText(`2D Layer Map — Layer K = ${kLayer + 1} of ${g.nz} (use K Layer Filter slider to switch layers)`, 14 * this.dpr, H - 14 * this.dpr);
-
-    const drawWire2D = this.wireframe && cellPx >= 5 * this.dpr;
-    const pad = drawWire2D ? 0 : 0.6;
-    const recordHits = (Math.min(g.ny, this.jMax) * Math.min(g.nx, this.iMax)) <= 60000;
-
-    for (let j = 0; j < Math.min(g.ny, this.jMax); j++) {
-      for (let i = 0; i < Math.min(g.nx, this.iMax); i++) {
-        const c = i + g.nx * (j + g.ny * kLayer);
-        if (!g.actnum[c]) continue;
-        const v = vals[c];
-        if (v === null || v === undefined || !Number.isFinite(v) || v < cutVal) continue;
-        const t = (v - lo) / (hi - lo);
-        const [r, gr, b] = sampleColormap(this.colormap, t);
-        const x = ox + i * cellPx;
-        const y = oy + j * cellPx;
-
-        ctx.fillStyle = `rgb(${r},${gr},${b})`;
-        ctx.fillRect(x, y, cellPx + pad, cellPx + pad);
-        if (drawWire2D || c === this.selectedCellIdx) {
-          ctx.strokeStyle = c === this.selectedCellIdx ? "#ffffff" : "rgba(15,23,42,0.45)";
-          ctx.lineWidth = (c === this.selectedCellIdx ? 2.5 : 0.8) * this.dpr;
-          ctx.strokeRect(x, y, cellPx, cellPx);
-        }
-        if (recordHits) {
-          this._hitPolys.push({
-            cellIdx: c,
-            poly: [[x, y], [x + cellPx, y], [x + cellPx, y + cellPx], [x, y + cellPx]]
-          });
-        }
-      }
-    }
-
-    // Overlay 2D wellhead & perforation markers on the active K layer
-    if (this.showWells && g.wells && g.wells.length) {
-      for (const w of g.wells) {
-        const hi = w.head_i, hj = w.head_j;
-        if (hi >= Math.min(g.nx, this.iMax) || hj >= Math.min(g.ny, this.jMax)) continue;
-        const wx = ox + (hi + 0.5) * cellPx;
-        const wy = oy + (hj + 0.5) * cellPx;
-        const isInj = w.well_type === "INJE";
-        const perfInLayer = (w.completions || []).some(cm => cm.k === kLayer);
-        const col = isInj ? "#38bdf8" : "#f97316";
-
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(wx, wy, Math.max(6, cellPx * 0.24), 0, Math.PI * 2);
-        ctx.fillStyle = perfInLayer ? col : "rgba(15,23,42,0.75)";
-        ctx.fill();
-        ctx.lineWidth = 2.2 * this.dpr;
-        ctx.strokeStyle = "#ffffff";
-        ctx.stroke();
-
-        // Symbol inside marker: triangle for injector, dot for producer
-        ctx.fillStyle = "#ffffff";
-        ctx.font = `bold ${11 * this.dpr}px Consolas`;
-        ctx.textAlign = "center";
-        ctx.fillText(isInj ? "▲" : "●", wx, wy + 4 * this.dpr);
-
-        // Label badge
-        const tag = `${w.name} (${isInj ? w.fluid : "PROD"})`;
-        ctx.font = `bold ${11 * this.dpr}px Segoe UI`;
-        const tw = ctx.measureText(tag).width + 10 * this.dpr;
-        const bx = wx - tw / 2, by = wy - Math.max(22, cellPx * 0.45);
-        ctx.fillStyle = "rgba(15,23,42,0.88)";
-        ctx.fillRect(bx, by - 12 * this.dpr, tw, 16 * this.dpr);
-        ctx.strokeStyle = col;
-        ctx.lineWidth = 1.2 * this.dpr;
-        ctx.strokeRect(bx, by - 12 * this.dpr, tw, 16 * this.dpr);
-        ctx.fillStyle = "#f8fafc";
-        ctx.fillText(tag, wx, by);
-        ctx.restore();
-      }
-    }
-  }
-
-  _render3DPerspective(ctx, W, H) {
-    const g = this.grid;
-    const vals = this.propData.values;
-    const [lo, hi] = this.getScaleBounds();
-    const cutVal = lo + (this.cutMinPct / 100) * (hi - lo);
+    const nx = g.nx, ny = g.ny, nz = g.nz;
+    const ncells = nx * ny * nz;
+    const iLim = Math.min(nx, this._iMax);
+    const jLim = Math.min(ny, this._jMax);
+    const kStart = this._kFilter > 0 ? Math.min(nz - 1, this._kFilter - 1) : 0;
+    const kEnd = this._kFilter > 0 ? kStart + 1 : nz;
 
     const b = g.bounds;
     const cx0 = 0.5 * (b.xmin + b.xmax);
@@ -380,65 +682,613 @@ class ReservoirViewer3D {
     const cz0 = 0.5 * (b.zmin + b.zmax);
     const spanXY = Math.max(1e-3, Math.max(b.xmax - b.xmin, b.ymax - b.ymin));
     const normScale = 2.0 / spanXY;
-
-    const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
-    const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
-
-    const camDist = 4.2;
-    const focal = Math.min(W, H) * 0.92 * this.zoom;
-    const screenCX = (W - 60 * this.dpr) * 0.5 + this.panX * this.dpr;
-    const screenCY = H * 0.52 + this.panY * this.dpr;
-
-    // Project 3D world point -> camera space & screen space
-    const project = (wx, wy, wz) => {
-      const nx = (wx - cx0) * normScale;
-      const ny = (wy - cy0) * normScale;
-      // Reservoir Z increases downward; invert so shallower layer K=1 renders on top
-      const nz = -(wz - cz0) * normScale * this.zExag;
-
-      // Rotate around vertical Z axis (yaw), then tilt (pitch)
-      const rx = nx * cy - ny * sy;
-      const ry = nx * sy + ny * cy;
-      const rz = nz;
-
-      const cx = rx;
-      const cyCam = ry * sp + rz * cp;
-      const czCam = ry * cp - rz * sp + camDist;
-
-      const invZ = focal / Math.max(0.25, czCam);
-      return [screenCX + cx * invZ, screenCY - cyCam * invZ, czCam];
-    };
-
-    // Build visible cell list using exterior shell culling + adaptive LOD for large field models
-    const flat = this._isFlatCoords(g);
-    const nx = g.nx, ny = g.ny, nz = g.nz;
-    const iLim = Math.min(nx, this.iMax);
-    const jLim = Math.min(ny, this.jMax);
-    const kStart = this.kFilter > 0 ? Math.min(nz - 1, this.kFilter - 1) : 0;
-    const kEnd = this.kFilter > 0 ? kStart + 1 : nz;
-    const totalSliceCells = iLim * jLim * (kEnd - kStart);
-
-    // Choose adaptive horizontal/vertical stride for large models (> 15k cells) so orbit stays ~30-60 FPS
-    let ijStep = 1;
-    let kStep = 1;
-    if (totalSliceCells > 200000) { ijStep = this._isDragging ? 4 : 3; kStep = this._isDragging ? 2 : 1; }
-    else if (totalSliceCells > 50000) { ijStep = this._isDragging ? 3 : 2; }
-    else if (totalSliceCells > 15000) { ijStep = this._isDragging ? 2 : 1; }
-
-    const isVis = (i, j, k) => {
-      if (i < 0 || i >= iLim || j < 0 || j >= jLim || k < kStart || k >= kEnd) return false;
-      const idx = i + nx * (j + ny * k);
-      if (!g.actnum[idx]) return false;
-      const val = vals[idx];
-      return val !== null && val !== undefined && Number.isFinite(val) && val >= cutVal;
-    };
-
-    const cullInterior = (this.explodePct === 0 && this.kFilter === 0 && totalSliceCells > 1200);
-    const cells = [];
     const avgLayerDz = (b.zmax - b.zmin) / Math.max(1, nz) || 10.0;
-    const explodeStep = (this.explodePct / 100) * avgLayerDz * 1.6;
+    const explodeStep = (this._explodePct / 100) * avgLayerDz * 1.6;
+    const isCpg = !!(g.is_corner_point && g.coord && g.zcorn && g.zcorn.length === 8 * ncells);
+    const flat = this._isFlatCoords(g);
 
-    for (let k = kStart; k < kEnd; k += kStep) {
+    // 1. Visibility bitmask across active slice
+    const vis = new Uint8Array(ncells);
+    for (let k = kStart; k < kEnd; k++) {
+      for (let j = 0; j < jLim; j++) {
+        const rowOff = nx * (j + ny * k);
+        for (let i = 0; i < iLim; i++) {
+          const c = i + rowOff;
+          if (!g.actnum[c]) continue;
+          const v = vals[c];
+          if (v !== null && v !== undefined && Number.isFinite(v) && v >= cutVal) vis[c] = 1;
+        }
+      }
+    }
+
+    // Dynamic growable typed buffers for GPU upload
+    let capVerts = Math.min(180000, Math.max(6000, iLim * jLim * 12));
+    let posArr = new Float32Array(capVerts * 3);
+    let normArr = new Float32Array(capVerts * 3);
+    let colArr = new Uint8Array(capVerts * 3);
+    let pickArr = new Uint8Array(capVerts * 3);
+    let vCount = 0;
+
+    let wireCap = Math.min(240000, capVerts * 2);
+    let wireArr = new Float32Array(wireCap * 3);
+    let wCount = 0;
+    const maxWireFaces = 90000;
+
+    const ensureTriCap = (addVerts) => {
+      if (vCount + addVerts <= capVerts) return;
+      capVerts = Math.max(capVerts * 2, vCount + addVerts + 16384);
+      const np = new Float32Array(capVerts * 3); np.set(posArr); posArr = np;
+      const nn = new Float32Array(capVerts * 3); nn.set(normArr); normArr = nn;
+      const nc = new Uint8Array(capVerts * 3); nc.set(colArr); colArr = nc;
+      const nk = new Uint8Array(capVerts * 3); nk.set(pickArr); pickArr = nk;
+    };
+    const ensureWireCap = (addVerts) => {
+      if (wCount + addVerts <= wireCap) return;
+      wireCap = Math.max(wireCap * 2, wCount + addVerts + 16384);
+      const nw = new Float32Array(wireCap * 3); nw.set(wireArr); wireArr = nw;
+    };
+
+    // 6 face definitions on 8 corners (0..3 top: 00,10,11,01; 4..7 bottom: 00,10,11,01)
+    const FACE_QUAD = [
+      [0, 1, 2, 3], // 0: Top (k-1)
+      [4, 7, 6, 5], // 1: Bottom (k+1)
+      [0, 3, 7, 4], // 2: I- (i-1)
+      [1, 5, 6, 2], // 3: I+ (i+1)
+      [0, 4, 5, 1], // 4: J- (j-1)
+      [3, 2, 6, 7], // 5: J+ (j+1)
+    ];
+
+    const coord = g.coord;
+    const zcorn = g.zcorn;
+    const nx2 = 2 * nx;
+    const ls = 4 * nx * ny;
+    const faultTol = Math.max(0.2, avgLayerDz * 0.04);
+    const cornersWorld = new Float32Array(24);
+    const cornersNorm = new Float32Array(24);
+    let exposedFaces = 0;
+    let faultFaces = 0;
+
+    // Helper: detect vertical fault throw / split nodes between adjacent corner-point cells
+    const hasZSplit = (i, j, k, faceIdx) => {
+      if (!isCpg) return false;
+      const tb = (2 * k) * ls, bb = (2 * k + 1) * ls;
+      const r0 = (2 * j) * nx2 + 2 * i, r1 = (2 * j + 1) * nx2 + 2 * i;
+      if (faceIdx === 0) { // Top vs (k-1) bottom
+        const nb = (2 * (k - 1) + 1) * ls;
+        return Math.abs(zcorn[tb + r0] - zcorn[nb + r0]) > faultTol ||
+               Math.abs(zcorn[tb + r0 + 1] - zcorn[nb + r0 + 1]) > faultTol ||
+               Math.abs(zcorn[tb + r1 + 1] - zcorn[nb + r1 + 1]) > faultTol ||
+               Math.abs(zcorn[tb + r1] - zcorn[nb + r1]) > faultTol;
+      }
+      if (faceIdx === 1) { // Bottom vs (k+1) top
+        const nt = (2 * (k + 1)) * ls;
+        return Math.abs(zcorn[bb + r0] - zcorn[nt + r0]) > faultTol ||
+               Math.abs(zcorn[bb + r0 + 1] - zcorn[nt + r0 + 1]) > faultTol ||
+               Math.abs(zcorn[bb + r1 + 1] - zcorn[nt + r1 + 1]) > faultTol ||
+               Math.abs(zcorn[bb + r1] - zcorn[nt + r1]) > faultTol;
+      }
+      if (faceIdx === 2) { // I- (corners 0,3,4,7) vs (i-1) I+ (corners 1,2,5,6)
+        const nr0 = r0 - 2, nr1 = r1 - 2;
+        return Math.abs(zcorn[tb + r0] - zcorn[tb + nr0 + 1]) > faultTol ||
+               Math.abs(zcorn[tb + r1] - zcorn[tb + nr1 + 1]) > faultTol ||
+               Math.abs(zcorn[bb + r0] - zcorn[bb + nr0 + 1]) > faultTol ||
+               Math.abs(zcorn[bb + r1] - zcorn[bb + nr1 + 1]) > faultTol;
+      }
+      if (faceIdx === 3) { // I+ (corners 1,2,5,6) vs (i+1) I- (corners 0,3,4,7)
+        const nr0 = r0 + 2, nr1 = r1 + 2;
+        return Math.abs(zcorn[tb + r0 + 1] - zcorn[tb + nr0]) > faultTol ||
+               Math.abs(zcorn[tb + r1 + 1] - zcorn[tb + nr1]) > faultTol ||
+               Math.abs(zcorn[bb + r0 + 1] - zcorn[bb + nr0]) > faultTol ||
+               Math.abs(zcorn[bb + r1 + 1] - zcorn[bb + nr1]) > faultTol;
+      }
+      if (faceIdx === 4) { // J- (corners 0,1,4,5) vs (j-1) J+ (corners 3,2,7,6)
+        const nr1 = (2 * (j - 1) + 1) * nx2 + 2 * i;
+        return Math.abs(zcorn[tb + r0] - zcorn[tb + nr1]) > faultTol ||
+               Math.abs(zcorn[tb + r0 + 1] - zcorn[tb + nr1 + 1]) > faultTol ||
+               Math.abs(zcorn[bb + r0] - zcorn[bb + nr1]) > faultTol ||
+               Math.abs(zcorn[bb + r0 + 1] - zcorn[bb + nr1 + 1]) > faultTol;
+      }
+      if (faceIdx === 5) { // J+ (corners 3,2,7,6) vs (j+1) J- (corners 0,1,4,5)
+        const nr0 = (2 * (j + 1)) * nx2 + 2 * i;
+        return Math.abs(zcorn[tb + r1] - zcorn[tb + nr0]) > faultTol ||
+               Math.abs(zcorn[tb + r1 + 1] - zcorn[tb + nr0 + 1]) > faultTol ||
+               Math.abs(zcorn[bb + r1] - zcorn[bb + nr0]) > faultTol ||
+               Math.abs(zcorn[bb + r1 + 1] - zcorn[bb + nr0 + 1]) > faultTol;
+      }
+      return false;
+    };
+
+    const explodeActive = this._explodePct > 0;
+    const layerStride = nx * ny;
+
+    for (let k = kStart; k < kEnd; k++) {
+      const zShift = (k - 0.5 * (nz - 1)) * explodeStep;
+      for (let j = 0; j < jLim; j++) {
+        const rowOff = nx * (j + ny * k);
+        for (let i = 0; i < iLim; i++) {
+          const c = i + rowOff;
+          if (!vis[c]) continue;
+
+          // Determine which of the 6 faces are exposed (boundary, inactive neighbor, explode, or fault throw)
+          let mask = 0;
+          if (k === kStart || explodeActive || !vis[c - layerStride] || hasZSplit(i, j, k, 0)) mask |= 1;
+          if (k === kEnd - 1 || explodeActive || !vis[c + layerStride] || hasZSplit(i, j, k, 1)) mask |= 2;
+          if (i === 0 || !vis[c - 1]) mask |= 4;
+          else if (hasZSplit(i, j, k, 2)) { mask |= 4; faultFaces++; }
+          if (i === iLim - 1 || !vis[c + 1]) mask |= 8;
+          else if (hasZSplit(i, j, k, 3)) { mask |= 8; faultFaces++; }
+          if (j === 0 || !vis[c - nx]) mask |= 16;
+          else if (hasZSplit(i, j, k, 4)) { mask |= 16; faultFaces++; }
+          if (j === jLim - 1 || !vis[c + nx]) mask |= 32;
+          else if (hasZSplit(i, j, k, 5)) { mask |= 32; faultFaces++; }
+
+          if (mask === 0) continue;
+
+          // Compute exact 8 corners in normalized world coordinates (Z without uZExag)
+          if (isCpg) {
+            evalCpgCorners(coord, zcorn, nx, ny, i, j, k, zShift, cornersWorld);
+            for (let q = 0; q < 8; q++) {
+              const o = q * 3;
+              cornersNorm[o] = (cornersWorld[o] - cx0) * normScale;
+              cornersNorm[o + 1] = (cornersWorld[o + 1] - cy0) * normScale;
+              cornersNorm[o + 2] = -(cornersWorld[o + 2] - cz0) * normScale;
+            }
+          } else {
+            const cen = this._getCenter(g, c, flat);
+            const sz = this._getSize(g, c, flat);
+            const x = cen[0], y = cen[1], z = cen[2] + zShift;
+            const hx = sz[0] * 0.5, hy = sz[1] * 0.5, hz = sz[2] * 0.5;
+            const pts = [
+              [x - hx, y - hy, z - hz], [x + hx, y - hy, z - hz], [x + hx, y + hy, z - hz], [x - hx, y + hy, z - hz],
+              [x - hx, y - hy, z + hz], [x + hx, y - hy, z + hz], [x + hx, y + hy, z + hz], [x - hx, y + hy, z + hz]
+            ];
+            for (let q = 0; q < 8; q++) {
+              const o = q * 3;
+              cornersNorm[o] = (pts[q][0] - cx0) * normScale;
+              cornersNorm[o + 1] = (pts[q][1] - cy0) * normScale;
+              cornersNorm[o + 2] = -(pts[q][2] - cz0) * normScale;
+            }
+          }
+
+          const t = (vals[c] - lo) * invSpan;
+          const [cr, cg, cb] = sampleColormap(this._colormap, t);
+          const pid = c + 1;
+          const pr = pid & 255, pg = (pid >> 8) & 255, pb = (pid >> 16) & 255;
+
+          for (let f = 0; f < 6; f++) {
+            if ((mask & (1 << f)) === 0) continue;
+            const q = FACE_QUAD[f];
+            const ia = q[0] * 3, ib = q[1] * 3, ic = q[2] * 3, id = q[3] * 3;
+            const ax = cornersNorm[ia], ay = cornersNorm[ia + 1], az = cornersNorm[ia + 2];
+            const bx = cornersNorm[ib], by = cornersNorm[ib + 1], bz = cornersNorm[ib + 2];
+            const cx = cornersNorm[ic], cy2 = cornersNorm[ic + 1], cz = cornersNorm[ic + 2];
+            const dx = cornersNorm[id], dy = cornersNorm[id + 1], dz = cornersNorm[id + 2];
+
+            // Compute quad normal from both triangles (robust for pinched-out cells)
+            const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+            const e2x = cx - ax, e2y = cy2 - ay, e2z = cz - az;
+            const e3x = dx - ax, e3y = dy - ay, e3z = dz - az;
+            let nxv = (e1y * e2z - e1z * e2y) + (e2y * e3z - e2z * e3y);
+            let nyv = (e1z * e2x - e1x * e2z) + (e2z * e3x - e2x * e3z);
+            let nzv = (e1x * e2y - e1y * e2x) + (e2x * e3y - e2y * e3x);
+            const nLen = Math.hypot(nxv, nyv, nzv);
+            if (nLen < 1e-11) continue; // Degenerate zero-area pinched face
+            nxv /= nLen; nyv /= nLen; nzv /= nLen;
+
+            ensureTriCap(6);
+            let pOff = vCount * 3;
+            posArr[pOff] = ax; posArr[pOff + 1] = ay; posArr[pOff + 2] = az;
+            posArr[pOff + 3] = bx; posArr[pOff + 4] = by; posArr[pOff + 5] = bz;
+            posArr[pOff + 6] = cx; posArr[pOff + 7] = cy2; posArr[pOff + 8] = cz;
+            posArr[pOff + 9] = ax; posArr[pOff + 10] = ay; posArr[pOff + 11] = az;
+            posArr[pOff + 12] = cx; posArr[pOff + 13] = cy2; posArr[pOff + 14] = cz;
+            posArr[pOff + 15] = dx; posArr[pOff + 16] = dy; posArr[pOff + 17] = dz;
+            for (let m = 0; m < 18; m += 3) {
+              normArr[pOff + m] = nxv; normArr[pOff + m + 1] = nyv; normArr[pOff + m + 2] = nzv;
+              colArr[pOff + m] = cr; colArr[pOff + m + 1] = cg; colArr[pOff + m + 2] = cb;
+              pickArr[pOff + m] = pr; pickArr[pOff + m + 1] = pg; pickArr[pOff + m + 2] = pb;
+            }
+            vCount += 6;
+            exposedFaces++;
+
+            // Collect face outline edges for optional GPU Grid Lines wireframe
+            if (exposedFaces <= maxWireFaces) {
+              ensureWireCap(8);
+              const wo = wCount * 3;
+              wireArr[wo] = ax; wireArr[wo + 1] = ay; wireArr[wo + 2] = az;
+              wireArr[wo + 3] = bx; wireArr[wo + 4] = by; wireArr[wo + 5] = bz;
+              wireArr[wo + 6] = bx; wireArr[wo + 7] = by; wireArr[wo + 8] = bz;
+              wireArr[wo + 9] = cx; wireArr[wo + 10] = cy2; wireArr[wo + 11] = cz;
+              wireArr[wo + 12] = cx; wireArr[wo + 13] = cy2; wireArr[wo + 14] = cz;
+              wireArr[wo + 15] = dx; wireArr[wo + 16] = dy; wireArr[wo + 17] = dz;
+              wireArr[wo + 18] = dx; wireArr[wo + 19] = dy; wireArr[wo + 20] = dz;
+              wireArr[wo + 21] = ax; wireArr[wo + 22] = ay; wireArr[wo + 23] = az;
+              wCount += 8;
+            }
+          }
+        }
+      }
+    }
+
+    // Upload tightly-sliced arrays to GPU VBOs
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._glBuf.pos);
+    gl.bufferData(gl.ARRAY_BUFFER, posArr.subarray(0, vCount * 3), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._glBuf.norm);
+    gl.bufferData(gl.ARRAY_BUFFER, normArr.subarray(0, vCount * 3), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._glBuf.col);
+    gl.bufferData(gl.ARRAY_BUFFER, colArr.subarray(0, vCount * 3), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._glBuf.pick);
+    gl.bufferData(gl.ARRAY_BUFFER, pickArr.subarray(0, vCount * 3), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._glBuf.wire);
+    gl.bufferData(gl.ARRAY_BUFFER, wireArr.subarray(0, wCount * 3), gl.STATIC_DRAW);
+
+    this._triVertCount = vCount;
+    this._wireVertCount = wCount;
+    this._exposedFaceCount = exposedFaces;
+    this._faultFaceCount = faultFaces;
+    this._meshBuildMs = Math.round(performance.now() - t0);
+    this._meshDirty = false;
+  }
+
+  _bindCameraUniforms(u, cam, W, H) {
+    const gl = this.gl;
+    gl.uniform1f(u.uZExag, this.zExag);
+    gl.uniform2f(u.uYaw, cam.cy, cam.sy);
+    gl.uniform2f(u.uPitch, cam.cp, cam.sp);
+    gl.uniform1f(u.uCamDist, cam.camDist);
+    gl.uniform1f(u.uFocal, cam.focal);
+    gl.uniform2f(u.uScreenCenter, cam.screenCX, cam.screenCY);
+    gl.uniform2f(u.uViewport, W, H);
+  }
+
+  _render3DWebGL(ctx, W, H) {
+    const gl = this.gl;
+    const g = this.grid;
+    if (this._meshDirty) this._rebuildWebGLMesh();
+
+    const cam = this._getCameraParams(W, H);
+    const project = this._makeProjector(cam);
+
+    gl.viewport(0, 0, W, H);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.disable(gl.CULL_FACE);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    if (this._triVertCount > 0) {
+      // 1. Draw solid directional-lit Corner-Point Grid faces
+      gl.useProgram(this._glProg.mesh);
+      this._bindCameraUniforms(this._glUni.mesh, cam, W, H);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._glBuf.pos);
+      gl.enableVertexAttribArray(this._glAttr.meshPos);
+      gl.vertexAttribPointer(this._glAttr.meshPos, 3, gl.FLOAT, false, 0, 0);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._glBuf.norm);
+      gl.enableVertexAttribArray(this._glAttr.meshNorm);
+      gl.vertexAttribPointer(this._glAttr.meshNorm, 3, gl.FLOAT, false, 0, 0);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._glBuf.col);
+      gl.enableVertexAttribArray(this._glAttr.meshCol);
+      gl.vertexAttribPointer(this._glAttr.meshCol, 3, gl.UNSIGNED_BYTE, true, 0, 0);
+
+      gl.drawArrays(gl.TRIANGLES, 0, this._triVertCount);
+
+      gl.disableVertexAttribArray(this._glAttr.meshNorm);
+      gl.disableVertexAttribArray(this._glAttr.meshCol);
+
+      // 2. Optional GPU Wireframe along true Corner-Point edges
+      if (this.wireframe && this._wireVertCount > 0) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.useProgram(this._glProg.wire);
+        this._bindCameraUniforms(this._glUni.wire, cam, W, H);
+        // Subtle alpha on huge grids so cell colors stay vivid while faults/edges pop
+        const wireAlpha = this._exposedFaceCount > 20000 ? 0.16 : 0.36;
+        gl.uniform4f(this._glUni.wire.uWireColor, 0.05, 0.09, 0.16, wireAlpha);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, this._glBuf.wire);
+        gl.enableVertexAttribArray(this._glAttr.wirePos);
+        gl.vertexAttribPointer(this._glAttr.wirePos, 3, gl.FLOAT, false, 0, 0);
+        gl.drawArrays(gl.LINES, 0, this._wireVertCount);
+        gl.disable(gl.BLEND);
+      }
+    }
+
+    // 3. Draw crisp 2D HUD overlays: Selected Cell highlight, 3D Wells, Grid Stats, Orientation Triad
+    const flat = this._isFlatCoords(g);
+    const avgLayerDz = (g.bounds.zmax - g.bounds.zmin) / Math.max(1, g.nz) || 10.0;
+    const explodeStep = (this._explodePct / 100) * avgLayerDz * 1.6;
+
+    if (this.selectedCellIdx !== null) {
+      this._drawSelectedCellHighlight(ctx, g, this.selectedCellIdx, project, explodeStep, flat);
+    }
+
+    if (this.showWells && g.wells && g.wells.length) {
+      this._renderWells3D(ctx, g, project, g.bounds, avgLayerDz, explodeStep, flat);
+    }
+
+    // Corner-Point Grid telemetry footer
+    ctx.save();
+    ctx.font = `${10.5 * this.dpr}px Consolas, monospace`;
+    ctx.fillStyle = "rgba(148,163,184,0.88)";
+    ctx.textAlign = "left";
+    const gridKind = g.is_corner_point ? "Corner-Point Grid (WebGL 1:1)" : "Structured Grid (WebGL)";
+    const faultTxt = this._faultFaceCount > 0 ? ` · ${this._faultFaceCount.toLocaleString()} fault faces` : "";
+    ctx.fillText(
+      `${gridKind} · ${g.nx}×${g.ny}×${g.nz} (${(g.nx * g.ny * g.nz).toLocaleString()} cells) · ${this._exposedFaceCount.toLocaleString()} faces${faultTxt}`,
+      84 * this.dpr, H - 14 * this.dpr
+    );
+    ctx.restore();
+
+    this._drawAxisTriad(ctx, 44 * this.dpr, H - 44 * this.dpr, cam.cy, cam.sy, cam.cp, cam.sp);
+  }
+
+  _pickCellWebGL(mx, my) {
+    const gl = this.gl;
+    const W = this.canvas.width, H = this.canvas.height;
+    const px = Math.max(0, Math.min(W - 1, Math.round(mx)));
+    const py = Math.max(0, Math.min(H - 1, H - 1 - Math.round(my)));
+    const cam = this._getCameraParams(W, H);
+
+    gl.viewport(0, 0, W, H);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(px, py, 1, 1);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.disable(gl.CULL_FACE);
+    gl.disable(gl.BLEND);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    gl.useProgram(this._glProg.pick);
+    this._bindCameraUniforms(this._glUni.pick, cam, W, H);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._glBuf.pos);
+    gl.enableVertexAttribArray(this._glAttr.pickPos);
+    gl.vertexAttribPointer(this._glAttr.pickPos, 3, gl.FLOAT, false, 0, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._glBuf.pick);
+    gl.enableVertexAttribArray(this._glAttr.pickId);
+    gl.vertexAttribPointer(this._glAttr.pickId, 3, gl.UNSIGNED_BYTE, true, 0, 0);
+
+    gl.drawArrays(gl.TRIANGLES, 0, this._triVertCount);
+    gl.disableVertexAttribArray(this._glAttr.pickId);
+
+    const pixel = new Uint8Array(4);
+    gl.readPixels(px, py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    gl.disable(gl.SCISSOR_TEST);
+
+    // Restore visible frame immediately
+    this._render3DWebGL(this.ctx, W, H);
+
+    const id = pixel[0] | (pixel[1] << 8) | (pixel[2] << 16);
+    if (id <= 0 || id > this.grid.nx * this.grid.ny * this.grid.nz) return null;
+    return id - 1;
+  }
+
+  _drawSelectedCellHighlight(ctx, g, cellIdx, project, explodeStep, flat) {
+    const i = cellIdx % g.nx;
+    const j = Math.floor(cellIdx / g.nx) % g.ny;
+    const k = Math.floor(cellIdx / (g.nx * g.ny));
+    const zShift = (k - 0.5 * (g.nz - 1)) * explodeStep;
+    const pts = [];
+    if (g.is_corner_point && g.coord && g.zcorn) {
+      const cw = new Float32Array(24);
+      evalCpgCorners(g.coord, g.zcorn, g.nx, g.ny, i, j, k, zShift, cw);
+      for (let q = 0; q < 8; q++) pts.push(project(cw[q * 3], cw[q * 3 + 1], cw[q * 3 + 2]));
+    } else {
+      const cen = this._getCenter(g, cellIdx, flat);
+      const sz = this._getSize(g, cellIdx, flat);
+      if (!cen || !sz) return;
+      const hx = sz[0] * 0.5, hy = sz[1] * 0.5, hz = sz[2] * 0.5;
+      const x = cen[0], y = cen[1], z = cen[2] + zShift;
+      const raw = [
+        [x - hx, y - hy, z - hz], [x + hx, y - hy, z - hz], [x + hx, y + hy, z - hz], [x - hx, y + hy, z - hz],
+        [x - hx, y - hy, z + hz], [x + hx, y - hy, z + hz], [x + hx, y + hy, z + hz], [x - hx, y + hy, z + hz]
+      ];
+      for (const p of raw) pts.push(project(p[0], p[1], p[2]));
+    }
+    const edges = [
+      [0, 1], [1, 2], [2, 3], [3, 0],
+      [4, 5], [5, 6], [6, 7], [7, 4],
+      [0, 4], [1, 5], [2, 6], [3, 7]
+    ];
+    ctx.save();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2.2 * this.dpr;
+    ctx.beginPath();
+    for (const [a, b] of edges) {
+      ctx.moveTo(pts[a][0], pts[a][1]);
+      ctx.lineTo(pts[b][0], pts[b][1]);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // True Corner-Point 2D Layer Map (Real-World Rotated Polygons or I-J Grid)
+  // =========================================================================
+
+  _render2DLayerMap(ctx, W, H) {
+    const g = this.grid;
+    const vals = this.propData.values;
+    const [lo, hi] = this.getScaleBounds();
+    const kLayer = this._kFilter > 0 ? Math.min(g.nz - 1, this._kFilter - 1) : 0;
+    const cutVal = this._cutMinPct <= 0 ? -Infinity : (lo + (this._cutMinPct / 100) * (hi - lo));
+    const iLim = Math.min(g.nx, this._iMax);
+    const jLim = Math.min(g.ny, this._jMax);
+    const isCpg = !!(g.is_corner_point && g.coord && g.zcorn);
+    const flat = this._isFlatCoords(g);
+
+    ctx.font = `${12 * this.dpr}px Consolas`;
+    ctx.fillStyle = "#94a3b8";
+    ctx.textAlign = "left";
+    ctx.fillText(
+      `2D Layer Map (${isCpg ? "True Corner-Point X-Y" : "I-J"}) — Layer K = ${kLayer + 1} of ${g.nz}`,
+      14 * this.dpr, H - 14 * this.dpr
+    );
+
+    if (isCpg) {
+      const b = g.bounds;
+      const spanX = Math.max(1e-3, b.xmax - b.xmin);
+      const spanY = Math.max(1e-3, b.ymax - b.ymin);
+      const margin = 48 * this.dpr;
+      const availW = W - margin * 2 - 70 * this.dpr;
+      const availH = H - margin * 2;
+      const scale = Math.min(availW / spanX, availH / spanY) * this.zoom;
+      const cx0 = 0.5 * (b.xmin + b.xmax);
+      const cy0 = 0.5 * (b.ymin + b.ymax);
+      const ox = (W - 70 * this.dpr) * 0.5 + this.panX * this.dpr;
+      const oy = H * 0.5 + this.panY * this.dpr;
+
+      const toMapX = wx => ox + (wx - cx0) * scale;
+      const toMapY = wy => oy - (wy - cy0) * scale;
+      const cw = new Float32Array(24);
+      const drawWire2D = this.wireframe && (iLim * jLim <= 4000);
+      const recordHits = (iLim * jLim <= 40000);
+
+      for (let j = 0; j < jLim; j++) {
+        for (let i = 0; i < iLim; i++) {
+          const c = i + g.nx * (j + g.ny * kLayer);
+          if (!g.actnum[c]) continue;
+          const v = vals[c];
+          if (v === null || v === undefined || !Number.isFinite(v) || v < cutVal) continue;
+          evalCpgCorners(g.coord, g.zcorn, g.nx, g.ny, i, j, kLayer, 0, cw);
+          const x0 = toMapX(cw[0]), y0 = toMapY(cw[1]);
+          const x1 = toMapX(cw[3]), y1 = toMapY(cw[4]);
+          const x2 = toMapX(cw[6]), y2 = toMapY(cw[7]);
+          const x3 = toMapX(cw[9]), y3 = toMapY(cw[10]);
+
+          const t = (v - lo) / (hi - lo);
+          const [r, gr, bl] = sampleColormap(this._colormap, t);
+          ctx.fillStyle = `rgb(${r},${gr},${bl})`;
+          ctx.beginPath();
+          ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.lineTo(x2, y2); ctx.lineTo(x3, y3);
+          ctx.closePath();
+          ctx.fill();
+          if (drawWire2D || c === this.selectedCellIdx) {
+            ctx.strokeStyle = c === this.selectedCellIdx ? "#ffffff" : "rgba(15,23,42,0.38)";
+            ctx.lineWidth = (c === this.selectedCellIdx ? 2.5 : 0.65) * this.dpr;
+            ctx.stroke();
+          }
+          if (recordHits) {
+            this._hitPolys.push({ cellIdx: c, poly: [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] });
+          }
+        }
+      }
+
+      if (this.showWells && g.wells && g.wells.length) {
+        for (const w of g.wells) {
+          if (w.head_i >= iLim || w.head_j >= jLim) continue;
+          const idx = w.head_i + g.nx * (w.head_j + g.ny * kLayer);
+          const cen = this._getCenter(g, idx, flat);
+          if (!cen) continue;
+          this._draw2DWellMarker(ctx, toMapX(cen[0]), toMapY(cen[1]), w, kLayer, 8 * this.dpr);
+        }
+      }
+      return;
+    }
+
+    // Structured uniform I-J map fallback
+    const margin = 52 * this.dpr;
+    const availW = W - margin * 2 - 70 * this.dpr;
+    const availH = H - margin * 2;
+    const cellPx = Math.min(availW / g.nx, availH / g.ny) * this.zoom;
+    const ox = (W - 70 * this.dpr - cellPx * g.nx) / 2 + this.panX * this.dpr;
+    const oy = (H - cellPx * g.ny) / 2 + this.panY * this.dpr;
+    const drawWire2D = this.wireframe && cellPx >= 5 * this.dpr;
+    const pad = drawWire2D ? 0 : 0.6;
+    const recordHits = (iLim * jLim) <= 60000;
+
+    for (let j = 0; j < jLim; j++) {
+      for (let i = 0; i < iLim; i++) {
+        const c = i + g.nx * (j + g.ny * kLayer);
+        if (!g.actnum[c]) continue;
+        const v = vals[c];
+        if (v === null || v === undefined || !Number.isFinite(v) || v < cutVal) continue;
+        const t = (v - lo) / (hi - lo);
+        const [r, gr, bl] = sampleColormap(this._colormap, t);
+        const x = ox + i * cellPx, y = oy + j * cellPx;
+        ctx.fillStyle = `rgb(${r},${gr},${bl})`;
+        ctx.fillRect(x, y, cellPx + pad, cellPx + pad);
+        if (drawWire2D || c === this.selectedCellIdx) {
+          ctx.strokeStyle = c === this.selectedCellIdx ? "#ffffff" : "rgba(15,23,42,0.45)";
+          ctx.lineWidth = (c === this.selectedCellIdx ? 2.5 : 0.8) * this.dpr;
+          ctx.strokeRect(x, y, cellPx, cellPx);
+        }
+        if (recordHits) {
+          this._hitPolys.push({ cellIdx: c, poly: [[x, y], [x + cellPx, y], [x + cellPx, y + cellPx], [x, y + cellPx]] });
+        }
+      }
+    }
+
+    if (this.showWells && g.wells && g.wells.length) {
+      for (const w of g.wells) {
+        if (w.head_i >= iLim || w.head_j >= jLim) continue;
+        this._draw2DWellMarker(ctx, ox + (w.head_i + 0.5) * cellPx, oy + (w.head_j + 0.5) * cellPx, w, kLayer, Math.max(6, cellPx * 0.24));
+      }
+    }
+  }
+
+  _draw2DWellMarker(ctx, wx, wy, w, kLayer, radius) {
+    const isInj = w.well_type === "INJE";
+    const perfInLayer = (w.completions || []).some(cm => cm.k === kLayer);
+    const col = isInj ? "#38bdf8" : "#f97316";
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(wx, wy, radius, 0, Math.PI * 2);
+    ctx.fillStyle = perfInLayer ? col : "rgba(15,23,42,0.75)";
+    ctx.fill();
+    ctx.lineWidth = 2.0 * this.dpr;
+    ctx.strokeStyle = "#ffffff";
+    ctx.stroke();
+
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `bold ${10 * this.dpr}px Consolas`;
+    ctx.textAlign = "center";
+    ctx.fillText(isInj ? "▲" : "●", wx, wy + 3.5 * this.dpr);
+
+    const tag = w.name;
+    ctx.font = `bold ${10.5 * this.dpr}px Segoe UI`;
+    const tw = ctx.measureText(tag).width + 8 * this.dpr;
+    const bx = wx - tw / 2, by = wy - radius - 8 * this.dpr;
+    ctx.fillStyle = "rgba(15,23,42,0.88)";
+    ctx.fillRect(bx, by - 11 * this.dpr, tw, 15 * this.dpr);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1.1 * this.dpr;
+    ctx.strokeRect(bx, by - 11 * this.dpr, tw, 15 * this.dpr);
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillText(tag, wx, by);
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 2D Software Fallback (only if browser has WebGL completely disabled)
+  // =========================================================================
+
+  _render3DFallback2D(ctx, W, H) {
+    const g = this.grid;
+    const vals = this.propData.values;
+    const [lo, hi] = this.getScaleBounds();
+    const cutVal = this._cutMinPct <= 0 ? -Infinity : (lo + (this._cutMinPct / 100) * (hi - lo));
+    const cam = this._getCameraParams(W, H);
+    const project = this._makeProjector(cam);
+    const flat = this._isFlatCoords(g);
+    const isCpg = !!(g.is_corner_point && g.coord && g.zcorn);
+    const nx = g.nx, ny = g.ny, nz = g.nz;
+    const iLim = Math.min(nx, this._iMax), jLim = Math.min(ny, this._jMax);
+    const kStart = this._kFilter > 0 ? Math.min(nz - 1, this._kFilter - 1) : 0;
+    const kEnd = this._kFilter > 0 ? kStart + 1 : nz;
+    const avgLayerDz = (g.bounds.zmax - g.bounds.zmin) / Math.max(1, nz) || 10.0;
+    const explodeStep = (this._explodePct / 100) * avgLayerDz * 1.6;
+    const ijStep = (iLim * jLim * (kEnd - kStart) > 40000) ? 3 : 1;
+
+    const cells = [];
+    const cw = new Float32Array(24);
+    for (let k = kStart; k < kEnd; k++) {
       const zShift = (k - 0.5 * (nz - 1)) * explodeStep;
       for (let j = 0; j < jLim; j += ijStep) {
         for (let i = 0; i < iLim; i += ijStep) {
@@ -446,147 +1296,68 @@ class ReservoirViewer3D {
           if (!g.actnum[c]) continue;
           const v = vals[c];
           if (v === null || v === undefined || !Number.isFinite(v) || v < cutVal) continue;
-
-          // Exterior surface-shell culling: skip completely hidden interior cells
-          if (cullInterior) {
-            const onBorder = (
-              i === 0 || i + ijStep >= iLim ||
-              j === 0 || j + ijStep >= jLim ||
-              k === kStart || k + kStep >= kEnd
-            );
-            if (
-              !onBorder &&
-              isVis(i - ijStep, j, k) && isVis(i + ijStep, j, k) &&
-              isVis(i, j - ijStep, k) && isVis(i, j + ijStep, k) &&
-              isVis(i, j, k - kStep) && isVis(i, j, k + kStep)
-            ) {
-              continue;
-            }
-          }
-
-          let x, y, z, dx, dy, dz;
-          if (flat) {
-            const c3 = c * 3;
-            x = g.centers[c3]; y = g.centers[c3 + 1]; z = g.centers[c3 + 2] + zShift;
-            dx = g.sizes[c3] * ijStep; dy = g.sizes[c3 + 1] * ijStep; dz = g.sizes[c3 + 2] * kStep;
-          } else {
-            const cen = g.centers[c], sz = g.sizes[c];
-            x = cen[0]; y = cen[1]; z = cen[2] + zShift;
-            dx = sz[0] * ijStep; dy = sz[1] * ijStep; dz = sz[2] * kStep;
-          }
-          const pCen = project(x, y, z);
-          cells.push({ c, v, x, y, z, dx, dy, dz, depth: pCen[2] });
+          const cen = this._getCenter(g, c, flat);
+          const pCen = project(cen[0], cen[1], cen[2] + zShift);
+          cells.push({ c, i, j, k, v, zShift, depth: pCen[2] });
         }
       }
     }
+    cells.sort((a, b) => b.depth - a.depth);
 
-    // Sort farthest first
-    cells.sort((a, bCell) => bCell.depth - a.depth);
-
-    // Auto-suppress dark grid outlines on very dense models so colors stay crisp and fast
-    const drawWire = this.wireframe && cells.length <= 2500;
-    const recordHits = !this._isDragging && cells.length <= 15000;
-
-    // 6 faces of a box: vertex indices & face brightness multiplier for 3D depth perception
     const FACES = [
-      { idx: [0, 1, 2, 3], shade: 1.06 }, // Top (shallowest Z)
-      { idx: [4, 7, 6, 5], shade: 0.62 }, // Bottom
-      { idx: [0, 4, 5, 1], shade: 0.88 }, // South
-      { idx: [2, 6, 7, 3], shade: 0.78 }, // North
-      { idx: [1, 5, 6, 2], shade: 0.94 }, // East
-      { idx: [3, 7, 4, 0], shade: 0.72 }, // West
+      { idx: [0, 1, 2, 3], shade: 1.05 }, { idx: [4, 7, 6, 5], shade: 0.62 },
+      { idx: [0, 4, 5, 1], shade: 0.88 }, { idx: [2, 6, 7, 3], shade: 0.78 },
+      { idx: [1, 5, 6, 2], shade: 0.94 }, { idx: [3, 7, 4, 0], shade: 0.72 }
     ];
-
     for (const cell of cells) {
-      const padScale = drawWire ? 0.495 : 0.52;
-      const hx = cell.dx * padScale;
-      const hy = cell.dy * padScale;
-      const hz = cell.dz * padScale;
-      const x = cell.x, y = cell.y, z = cell.z;
-
-      // 8 corners: 0..3 top (z - hz), 4..7 bottom (z + hz)
-      const vtx = [
-        project(x - hx, y - hy, z - hz),
-        project(x + hx, y - hy, z - hz),
-        project(x + hx, y + hy, z - hz),
-        project(x - hx, y + hy, z - hz),
-        project(x - hx, y - hy, z + hz),
-        project(x + hx, y - hy, z + hz),
-        project(x + hx, y + hy, z + hz),
-        project(x - hx, y + hy, z + hz),
-      ];
-
-      const t = (cell.v - lo) / (hi - lo);
-      const [br, bg, bb] = sampleColormap(this.colormap, t);
-      const isSelected = cell.c === this.selectedCellIdx;
-
-      // Draw only front-facing faces (positive 2D signed area in screen space)
+      let vtx;
+      if (isCpg) {
+        evalCpgCorners(g.coord, g.zcorn, nx, ny, cell.i, cell.j, cell.k, cell.zShift, cw);
+        vtx = [];
+        for (let q = 0; q < 8; q++) vtx.push(project(cw[q * 3], cw[q * 3 + 1], cw[q * 3 + 2]));
+      } else {
+        const cen = this._getCenter(g, cell.c, flat), sz = this._getSize(g, cell.c, flat);
+        const hx = sz[0] * 0.5, hy = sz[1] * 0.5, hz = sz[2] * 0.5;
+        const x = cen[0], y = cen[1], z = cen[2] + cell.zShift;
+        vtx = [
+          project(x - hx, y - hy, z - hz), project(x + hx, y - hy, z - hz),
+          project(x + hx, y + hy, z - hz), project(x - hx, y + hy, z - hz),
+          project(x - hx, y - hy, z + hz), project(x + hx, y - hy, z + hz),
+          project(x + hx, y + hy, z + hz), project(x - hx, y + hy, z + hz)
+        ];
+      }
+      const [br, bg, bb] = sampleColormap(this._colormap, (cell.v - lo) / (hi - lo));
       for (const f of FACES) {
         const p0 = vtx[f.idx[0]], p1 = vtx[f.idx[1]], p2 = vtx[f.idx[2]], p3 = vtx[f.idx[3]];
         const cross = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
-        if (cross >= 0) continue; // Back-face culling
-
-        const r = Math.min(255, Math.round(br * f.shade));
-        const gr = Math.min(255, Math.round(bg * f.shade));
-        const bl = Math.min(255, Math.round(bb * f.shade));
-
+        if (cross >= 0) continue;
+        ctx.fillStyle = `rgb(${Math.min(255, Math.round(br * f.shade))},${Math.min(255, Math.round(bg * f.shade))},${Math.min(255, Math.round(bb * f.shade))})`;
         ctx.beginPath();
-        ctx.moveTo(p0[0], p0[1]);
-        ctx.lineTo(p1[0], p1[1]);
-        ctx.lineTo(p2[0], p2[1]);
-        ctx.lineTo(p3[0], p3[1]);
-        ctx.closePath();
-
-        ctx.fillStyle = `rgb(${r},${gr},${bl})`;
-        ctx.fill();
-
-        if (drawWire || isSelected) {
-          ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(15,23,42,0.38)";
-          ctx.lineWidth = (isSelected ? 2.2 : 0.7) * this.dpr;
-          ctx.stroke();
-        }
-
-        if (recordHits) {
-          this._hitPolys.push({
-            cellIdx: cell.c,
-            poly: [[p0[0], p0[1]], [p1[0], p1[1]], [p2[0], p2[1]], [p3[0], p3[1]]]
-          });
-        }
+        ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.lineTo(p3[0], p3[1]);
+        ctx.closePath(); ctx.fill();
+        this._hitPolys.push({ cellIdx: cell.c, poly: [[p0[0], p0[1]], [p1[0], p1[1]], [p2[0], p2[1]], [p3[0], p3[1]]] });
       }
     }
-
-    // Draw 3D Wellbores, Perforations, and Floating Wellhead Labels
     if (this.showWells && g.wells && g.wells.length) {
-      this._renderWells3D(ctx, g, project, b, avgLayerDz, explodeStep, flat);
+      this._renderWells3D(ctx, g, project, g.bounds, avgLayerDz, explodeStep, flat);
     }
-
-    // Draw compact LOD badge for large field models
-    if (ijStep > 1 || cullInterior) {
-      ctx.save();
-      ctx.font = `${10.5 * this.dpr}px Consolas, monospace`;
-      ctx.fillStyle = "rgba(148,163,184,0.85)";
-      ctx.textAlign = "left";
-      ctx.fillText(
-        `Grid ${nx}×${ny}×${nz} (${(nx * ny * nz).toLocaleString()} cells) · Drawn ${cells.length.toLocaleString()} surface blocks${ijStep > 1 ? ` (LOD ${ijStep}×)` : ""}`,
-        84 * this.dpr, H - 14 * this.dpr
-      );
-      ctx.restore();
-    }
-
-    // Draw compact 3D orientation triad in bottom-left
-    this._drawAxisTriad(ctx, 44 * this.dpr, H - 44 * this.dpr, cy, sy, cp, sp);
+    this._drawAxisTriad(ctx, 44 * this.dpr, H - 44 * this.dpr, cam.cy, cam.sy, cam.cp, cam.sp);
   }
+
+  // =========================================================================
+  // 3D Wellbores, Perforations, Labels & Orientation Triad
+  // =========================================================================
 
   _renderWells3D(ctx, g, project, b, avgLayerDz, explodeStep, flat) {
     const zSpan = Math.max(10, b.zmax - b.zmin);
-    const stickUp = zSpan * 0.65; // Visible wellbore mast rising above reservoir top
+    const stickUp = zSpan * 0.45;
+    const compactLabels = g.wells.length > 6;
 
     for (const w of g.wells) {
       const comps = (w.completions && w.completions.length)
         ? w.completions
         : [{ i: w.head_i, j: w.head_j, k: 0, status: "OPEN" }];
 
-      // Compute top cell and deepest perforated cell in world coordinates
       const sortedComps = [...comps].sort((a, c2) => a.k - c2.k);
       const topCellIdx = w.head_i + g.nx * (w.head_j + g.ny * 0);
       const topCen = this._getCenter(g, topCellIdx, flat) || this._getCenter(g, 0, flat);
@@ -596,7 +1367,6 @@ class ReservoirViewer3D {
       const surfaceZ = (topCen[2] - topSz[2] * 0.5 + topZShift) - stickUp;
       const pSurface = project(topCen[0], topCen[1], surfaceZ);
 
-      // Build polyline points from wellhead surface down through each completion center
       const pathPts = [pSurface];
       const perfPts = [];
       for (const cm of sortedComps) {
@@ -611,80 +1381,69 @@ class ReservoirViewer3D {
         pathPts.push(pMid);
         perfPts.push({ pTop, pMid, pBot, k: cm.k + 1, status: cm.status });
       }
-      if (perfPts.length) {
-        pathPts.push(perfPts[perfPts.length - 1].pBot);
-      }
+      if (perfPts.length) pathPts.push(perfPts[perfPts.length - 1].pBot);
 
       const isInj = w.well_type === "INJE";
       const mainColor = isInj ? "#38bdf8" : "#f97316";
       const glowColor = isInj ? "rgba(56,189,248,0.45)" : "rgba(249,115,22,0.45)";
 
       ctx.save();
-      // Outer dark casing stroke for contrast against any colormap
       ctx.beginPath();
       ctx.moveTo(pathPts[0][0], pathPts[0][1]);
       for (let i = 1; i < pathPts.length; i++) ctx.lineTo(pathPts[i][0], pathPts[i][1]);
       ctx.strokeStyle = "rgba(15,23,42,0.92)";
-      ctx.lineWidth = 5.4 * this.dpr;
+      ctx.lineWidth = (compactLabels ? 4.0 : 5.4) * this.dpr;
       ctx.lineCap = "round";
       ctx.stroke();
 
-      // Inner bright wellbore shaft
       ctx.beginPath();
       ctx.moveTo(pathPts[0][0], pathPts[0][1]);
       for (let i = 1; i < pathPts.length; i++) ctx.lineTo(pathPts[i][0], pathPts[i][1]);
       ctx.strokeStyle = mainColor;
-      ctx.lineWidth = 2.6 * this.dpr;
+      ctx.lineWidth = (compactLabels ? 2.0 : 2.6) * this.dpr;
       ctx.stroke();
 
-      // Perforation interval sleeves & glowing nodes
       for (const pf of perfPts) {
         ctx.beginPath();
         ctx.moveTo(pf.pTop[0], pf.pTop[1]);
         ctx.lineTo(pf.pBot[0], pf.pBot[1]);
         ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 4.2 * this.dpr;
+        ctx.lineWidth = (compactLabels ? 2.8 : 4.2) * this.dpr;
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.arc(pf.pMid[0], pf.pMid[1], 5.2 * this.dpr, 0, Math.PI * 2);
+        ctx.arc(pf.pMid[0], pf.pMid[1], (compactLabels ? 3.2 : 5.0) * this.dpr, 0, Math.PI * 2);
         ctx.fillStyle = glowColor;
         ctx.fill();
         ctx.beginPath();
-        ctx.arc(pf.pMid[0], pf.pMid[1], 3.2 * this.dpr, 0, Math.PI * 2);
+        ctx.arc(pf.pMid[0], pf.pMid[1], (compactLabels ? 2.0 : 3.0) * this.dpr, 0, Math.PI * 2);
         ctx.fillStyle = mainColor;
         ctx.fill();
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 1.2 * this.dpr;
-        ctx.stroke();
       }
 
-      // Wellhead marker at top of mast
       const wx = pSurface[0], wy = pSurface[1];
       ctx.beginPath();
-      ctx.arc(wx, wy, 5.5 * this.dpr, 0, Math.PI * 2);
+      ctx.arc(wx, wy, (compactLabels ? 4.2 : 5.5) * this.dpr, 0, Math.PI * 2);
       ctx.fillStyle = mainColor;
       ctx.fill();
       ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 1.8 * this.dpr;
+      ctx.lineWidth = 1.6 * this.dpr;
       ctx.stroke();
 
-      // Floating label pill above wellhead
       const icon = isInj ? "▲" : "●";
-      const sub = isInj ? `${w.fluid} INJ` : "PROD";
-      const label = `${icon} ${w.name} (${sub})`;
-      ctx.font = `bold ${11 * this.dpr}px Segoe UI, sans-serif`;
-      const tw = ctx.measureText(label).width + 12 * this.dpr;
-      const th = 18 * this.dpr;
+      const label = compactLabels ? `${icon} ${w.name}` : `${icon} ${w.name} (${isInj ? w.fluid + " INJ" : "PROD"})`;
+      ctx.font = `bold ${(compactLabels ? 9.5 : 11) * this.dpr}px Segoe UI, sans-serif`;
+      const tw = ctx.measureText(label).width + 10 * this.dpr;
+      const th = (compactLabels ? 15 : 18) * this.dpr;
       const bx = wx - tw / 2;
-      const by = wy - th - 8 * this.dpr;
+      const by = wy - th - 6 * this.dpr;
 
-      ctx.fillStyle = "rgba(15,23,42,0.92)";
+      ctx.fillStyle = "rgba(15,23,42,0.90)";
       ctx.beginPath();
-      ctx.roundRect(bx, by, tw, th, 5 * this.dpr);
+      ctx.roundRect(bx, by, tw, th, 4 * this.dpr);
       ctx.fill();
       ctx.strokeStyle = mainColor;
-      ctx.lineWidth = 1.4 * this.dpr;
+      ctx.lineWidth = 1.2 * this.dpr;
       ctx.stroke();
 
       ctx.fillStyle = "#f8fafc";
@@ -698,9 +1457,9 @@ class ReservoirViewer3D {
   _drawAxisTriad(ctx, ox, oy, cy, sy, cp, sp) {
     const L = 24 * this.dpr;
     const axes = [
-      { label: "I (X)", dx: 1, dy: 0, dz: 0, color: "#f87171" },
-      { label: "J (Y)", dx: 0, dy: 1, dz: 0, color: "#4ade80" },
-      { label: "K (Z)", dx: 0, dy: 0, dz: -1, color: "#38bdf8" },
+      { label: "X (E)", dx: 1, dy: 0, dz: 0, color: "#f87171" },
+      { label: "Y (N)", dx: 0, dy: 1, dz: 0, color: "#4ade80" },
+      { label: "Z (Depth)", dx: 0, dy: 0, dz: -1, color: "#38bdf8" },
     ];
     ctx.font = `bold ${10 * this.dpr}px Consolas`;
     for (const a of axes) {

@@ -21,6 +21,7 @@ import json
 import math
 import mimetypes
 import shutil
+import struct
 import tempfile
 import threading
 import urllib.parse
@@ -181,16 +182,21 @@ def make_handler(registry: CaseRegistry):
                 if action == "grid":
                     if not case.has_3d():
                         return self._send_json({"error": "Case has no 3D grid data"}, HTTPStatus.BAD_REQUEST)
-                    # Compute global bounding box for normalized 3D camera framing
-                    xs = [p[0] for p in case.cell_centers]
-                    ys = [p[1] for p in case.cell_centers]
-                    zs = [p[2] for p in case.cell_centers]
+                    # Compute global bounding box over active cells for normalized 3D camera framing
+                    active_pts = [p for p, a in zip(case.cell_centers, case.actnum) if a] or case.cell_centers
+                    xs = [p[0] for p in active_pts]
+                    ys = [p[1] for p in active_pts]
+                    zs = [p[2] for p in active_pts]
+                    is_cpg = bool(case.coord and case.zcorn and len(case.zcorn) == 8 * case.nx * case.ny * case.nz)
                     return self._send_json({
                         "nx": case.nx,
                         "ny": case.ny,
                         "nz": case.nz,
                         "unit_system": case.unit_system,
                         "actnum": case.actnum,
+                        "is_corner_point": is_cpg,
+                        "coord_len": len(case.coord) if is_cpg and case.coord else 0,
+                        "zcorn_len": len(case.zcorn) if is_cpg and case.zcorn else 0,
                         "centers": [[round(c[0], 2), round(c[1], 2), round(c[2], 2)] for c in case.cell_centers],
                         "sizes": [[round(s[0], 2), round(s[1], 2), round(s[2], 2)] for s in case.cell_sizes],
                         "wells": [w.to_dict() for w in case.wells_3d],
@@ -200,6 +206,19 @@ def make_handler(registry: CaseRegistry):
                             "zmin": min(zs), "zmax": max(zs),
                         },
                     })
+
+                if action == "cpg":
+                    if not (case.coord and case.zcorn):
+                        return self._send_json({"error": "Case has no COORD/ZCORN corner-point data"}, HTTPStatus.NOT_FOUND)
+                    hdr = struct.pack("<II", len(case.coord), len(case.zcorn))
+                    payload = hdr + struct.pack(f"<{len(case.coord)}f", *case.coord) + struct.pack(f"<{len(case.zcorn)}f", *case.zcorn)
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
 
                 if action == "prop":
                     prop_name = qs.get("name", [""])[0].upper()

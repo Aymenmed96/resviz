@@ -77,7 +77,10 @@
         continue;
       }
 
-      const values = [];
+      const useTypedF32 = (baseType === "REAL" || baseType === "DOUB") && count >= 1024;
+      const useTypedI32 = (baseType === "INTE") && count >= 1024;
+      const values = useTypedF32 ? new Float32Array(count) : (useTypedI32 ? new Int32Array(count) : []);
+      let outIdx = 0;
       let remaining = count;
       while (remaining > 0 && pos + 4 <= total) {
         const blkLen = view.getInt32(pos, littleEndian);
@@ -91,13 +94,25 @@
             values.push(decodeAscii(bytes, pos + i * charWidth, charWidth).trimEnd());
           }
         } else if (baseType === "INTE") {
-          for (let i = 0; i < nElems; i++) values.push(view.getInt32(pos + i * 4, littleEndian));
+          if (useTypedI32) {
+            for (let i = 0; i < nElems && outIdx < count; i++) values[outIdx++] = view.getInt32(pos + i * 4, littleEndian);
+          } else {
+            for (let i = 0; i < nElems; i++) values.push(view.getInt32(pos + i * 4, littleEndian));
+          }
         } else if (baseType === "LOGI") {
           for (let i = 0; i < nElems; i++) values.push(view.getInt32(pos + i * 4, littleEndian) !== 0);
         } else if (baseType === "REAL") {
-          for (let i = 0; i < nElems; i++) values.push(view.getFloat32(pos + i * 4, littleEndian));
+          if (useTypedF32) {
+            for (let i = 0; i < nElems && outIdx < count; i++) values[outIdx++] = view.getFloat32(pos + i * 4, littleEndian);
+          } else {
+            for (let i = 0; i < nElems; i++) values.push(view.getFloat32(pos + i * 4, littleEndian));
+          }
         } else if (baseType === "DOUB") {
-          for (let i = 0; i < nElems; i++) values.push(view.getFloat64(pos + i * 8, littleEndian));
+          if (useTypedF32) {
+            for (let i = 0; i < nElems && outIdx < count; i++) values[outIdx++] = view.getFloat64(pos + i * 8, littleEndian);
+          } else {
+            for (let i = 0; i < nElems; i++) values.push(view.getFloat64(pos + i * 8, littleEndian));
+          }
         }
         pos += blkLen;
         const blkEnd = view.getInt32(pos, littleEndian);
@@ -718,9 +733,17 @@
       log_files: Object.keys(logs).sort()
     };
 
+    const isCornerPoint = !!(coord && zcorn && coord.length >= 6 * (nx + 1) * (ny + 1) && zcorn.length === 8 * ncells);
+    const coordF32 = isCornerPoint ? (coord instanceof Float32Array ? coord : new Float32Array(coord)) : null;
+    const zcornF32 = isCornerPoint ? (zcorn instanceof Float32Array ? zcorn : new Float32Array(zcorn)) : null;
+
     return {
       meta,
-      gridPayload: has3d ? { nx, ny, nz, unit_system: unitSystem, actnum, centers, sizes, wells: wells3d, bounds } : null,
+      gridPayload: has3d ? {
+        nx, ny, nz, unit_system: unitSystem, actnum, centers, sizes,
+        coord: coordF32, zcorn: zcornF32, is_corner_point: isCornerPoint,
+        wells: wells3d, bounds
+      } : null,
       staticProps,
       dynamicSteps,
       summaryPayload: { case_id: caseId, name: caseName, unit_system: unitSystem, units: summaryUnits, vectors: summaryVectors },

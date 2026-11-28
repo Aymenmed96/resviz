@@ -128,7 +128,23 @@ async function fetchCasesList() {
 
 async function fetchGrid(caseId) {
   if (state.staticMode) return state.localCases[caseId]?.gridPayload || null;
-  return await apiJson(`/api/case/${encodeURIComponent(caseId)}/grid`);
+  const grid = await apiJson(`/api/case/${encodeURIComponent(caseId)}/grid`);
+  if (grid && grid.is_corner_point) {
+    try {
+      const resp = await fetch(`/api/case/${encodeURIComponent(caseId)}/cpg`, { cache: "no-store" });
+      if (resp.ok) {
+        const ab = await resp.arrayBuffer();
+        const dv = new DataView(ab);
+        const cLen = dv.getUint32(0, true);
+        const zLen = dv.getUint32(4, true);
+        grid.coord = new Float32Array(ab, 8, cLen);
+        grid.zcorn = new Float32Array(ab, 8 + cLen * 4, zLen);
+      }
+    } catch (ex) {
+      console.warn("Could not load binary CPG arrays:", ex);
+    }
+  }
+  return grid;
 }
 
 async function fetchProperty(caseId, propName, kind, stepIdx) {

@@ -180,6 +180,9 @@ class LoadedSimulationCase:
     # Per-cell geometry centers (x, y, z) and sizes (dx, dy, dz) in active/full order
     cell_centers: List[Tuple[float, float, float]] = dataclasses.field(default_factory=list)
     cell_sizes: List[Tuple[float, float, float]] = dataclasses.field(default_factory=list)
+    # Exact Corner-Point Grid (CPG) pillar & corner-depth arrays when loaded from .EGRID/.GRID
+    coord: Optional[List[float]] = None
+    zcorn: Optional[List[float]] = None
     static_props: Dict[str, List[float]] = dataclasses.field(default_factory=dict)
     # Dynamic steps: list of {"seqnum": int, "time_days": float, "props": {name: list[float]}}
     dynamic_steps: List[Dict[str, Any]] = dataclasses.field(default_factory=list)
@@ -785,6 +788,8 @@ def load_simulation_case(case_id: str, case_name: str, files: List[Path], source
         if not case.actnum:
             case.actnum = [1] * ncells
         if coord_arr and zcorn_arr and len(zcorn_arr) == 8 * ncells:
+            case.coord = coord_arr
+            case.zcorn = zcorn_arr
             case.cell_centers, case.cell_sizes = _compute_geometry_from_egrid(
                 case.nx, case.ny, case.nz, coord_arr, zcorn_arr
             )
