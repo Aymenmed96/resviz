@@ -1,10 +1,13 @@
-# Tiny zero-dependency image (~45 MB) for Hugging Face Spaces, Render, Fly.io, Koyeb, Railway
+# Zero-dependency image (~45 MB) configured for Hugging Face Spaces (non-root UID 1000, port 7860)
+# Also works on Render, Fly.io, Koyeb, and Railway (PORT env var overrides 7860 automatically).
 FROM python:3.12-slim
 
-WORKDIR /app
-COPY . /app
+RUN useradd -m -u 1000 user
+USER user
+WORKDIR /home/user/app
 
-# Hugging Face Spaces expects port 7860 by default; Render/Railway override PORT automatically
+COPY --chown=user:user . /home/user/app
+
 ENV PORT=7860
 EXPOSE 7860
 
