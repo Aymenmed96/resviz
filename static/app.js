@@ -519,7 +519,7 @@ async function handleFolderImport() {
 
 async function handleFileUpload(fileList) {
   if (!fileList || !fileList.length) return;
-  const recognizedRe = /\.(egrid|grid|init|unrst|rst|x\d{4}|smspec|unsmry|smry|rsm|csv|prt|msg|data|inc)$/i;
+  const recognizedRe = /\.(egrid|grid|init|unrst|rst|x\d{4}|smspec|unsmry|smry|rsm|csv|prt|msg|data|inc|sch|wel|grdecl)$/i;
   const files = Array.from(fileList).filter(f => recognizedRe.test(f.name));
   if (!files.length) {
     setStatus("No recognized ECLIPSE/INTERSECT files selected.", "err");
@@ -529,14 +529,18 @@ async function handleFileUpload(fileList) {
   setStatus(`Parsing ${files.length} file(s)...`);
   try {
     if (state.staticMode) {
-      // Group files by stem (excluding shared *.INC helper files which attach to every case)
-      const sharedInc = [];
+      // Group binary/output files by stem; share deck/include files (.DATA/.INC/.SCH/.WEL)
+      // so wells defined in differently named schedule/deck files attach to the matching 3D model
+      const sharedDeckFiles = [];
       const groups = new Map();
       for (const f of files) {
         const buf = await f.arrayBuffer();
-        if (/\.inc$/i.test(f.name)) {
-          sharedInc.push({ name: f.name, buffer: buf });
+        if (/\.(inc|sch|wel|grdecl)$/i.test(f.name)) {
+          sharedDeckFiles.push({ name: f.name, buffer: buf });
           continue;
+        }
+        if (/\.data$/i.test(f.name)) {
+          sharedDeckFiles.push({ name: f.name, buffer: buf });
         }
         const stem = f.name.replace(/\.[^.]+$/, "");
         if (!groups.has(stem)) groups.set(stem, []);
@@ -546,7 +550,9 @@ async function handleFileUpload(fileList) {
       let count = 0;
       for (const [stem, items] of groups.entries()) {
         const cid = `${stem}_${Math.random().toString(36).slice(2, 8)}`;
-        const parsed = window.ClientEclParser.parseCaseFiles(cid, stem, [...items, ...sharedInc], "Browser Local");
+        const seenNames = new Set(items.map(it => it.name));
+        const extra = sharedDeckFiles.filter(sf => !seenNames.has(sf.name));
+        const parsed = window.ClientEclParser.parseCaseFiles(cid, stem, [...items, ...extra], "Browser Local");
         if (parsed.meta.has_3d || parsed.meta.has_2d) {
           state.localCases[cid] = parsed;
           if (!firstId) firstId = cid;
