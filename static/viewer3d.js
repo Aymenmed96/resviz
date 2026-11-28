@@ -81,11 +81,26 @@ class ReservoirViewer3D {
     this.cutMinPct = 0;
 
     this.selectedCellIdx = null;
-    this._hitPolys = []; // [{cellIdx, poly: [[x,y],...]}] sorted front-to-back for picking
+    this._hitPolys = []; // [{cellIdx, poly: [[x,y],...]}] sorted back-to-front for picking
+    this._isDragging = false;
 
     this._bindEvents();
     this.resize();
     window.addEventListener("resize", () => this.resize());
+  }
+
+  _isFlatCoords(g) {
+    return g && g.centers && g.centers.length === g.nx * g.ny * g.nz * 3 && typeof g.centers[0] === "number";
+  }
+
+  _getCenter(g, c, flat) {
+    if (flat) { const k = c * 3; return [g.centers[k], g.centers[k + 1], g.centers[k + 2]]; }
+    return g.centers[c];
+  }
+
+  _getSize(g, c, flat) {
+    if (flat) { const k = c * 3; return [g.sizes[k], g.sizes[k + 1], g.sizes[k + 2]]; }
+    return g.sizes[c];
   }
 
   resize() {
@@ -99,6 +114,7 @@ class ReservoirViewer3D {
 
   setGrid(grid) {
     this.grid = grid;
+    this.propData = null; // Never leak stale property values from a previous case!
     this.iMax = grid.nx;
     this.jMax = grid.ny;
     this.kFilter = 0;
@@ -143,6 +159,7 @@ class ReservoirViewer3D {
     this.canvas.addEventListener("contextmenu", e => e.preventDefault());
     this.canvas.addEventListener("mousedown", e => {
       dragging = true;
+      this._isDragging = true;
       moved = false;
       panMode = e.button === 2 || e.shiftKey;
       lx = e.clientX;
@@ -164,7 +181,13 @@ class ReservoirViewer3D {
       }
       this.render();
     });
-    window.addEventListener("mouseup", () => { dragging = false; });
+    window.addEventListener("mouseup", () => {
+      if (dragging) {
+        dragging = false;
+        this._isDragging = false;
+        if (moved) this.render(); // Snap to crisp full-detail render after drag
+      }
+    });
 
     this.canvas.addEventListener("wheel", e => {
       e.preventDefault();
@@ -271,28 +294,34 @@ class ReservoirViewer3D {
     ctx.textAlign = "left";
     ctx.fillText(`2D Layer Map — Layer K = ${kLayer + 1} of ${g.nz} (use K Layer Filter slider to switch layers)`, 14 * this.dpr, H - 14 * this.dpr);
 
+    const drawWire2D = this.wireframe && cellPx >= 5 * this.dpr;
+    const pad = drawWire2D ? 0 : 0.6;
+    const recordHits = (Math.min(g.ny, this.jMax) * Math.min(g.nx, this.iMax)) <= 60000;
+
     for (let j = 0; j < Math.min(g.ny, this.jMax); j++) {
       for (let i = 0; i < Math.min(g.nx, this.iMax); i++) {
         const c = i + g.nx * (j + g.ny * kLayer);
         if (!g.actnum[c]) continue;
         const v = vals[c];
-        if (v === null || v === undefined || v < cutVal) continue;
+        if (v === null || v === undefined || !Number.isFinite(v) || v < cutVal) continue;
         const t = (v - lo) / (hi - lo);
         const [r, gr, b] = sampleColormap(this.colormap, t);
         const x = ox + i * cellPx;
         const y = oy + j * cellPx;
 
         ctx.fillStyle = `rgb(${r},${gr},${b})`;
-        ctx.fillRect(x, y, cellPx, cellPx);
-        if (this.wireframe) {
+        ctx.fillRect(x, y, cellPx + pad, cellPx + pad);
+        if (drawWire2D || c === this.selectedCellIdx) {
           ctx.strokeStyle = c === this.selectedCellIdx ? "#ffffff" : "rgba(15,23,42,0.45)";
           ctx.lineWidth = (c === this.selectedCellIdx ? 2.5 : 0.8) * this.dpr;
           ctx.strokeRect(x, y, cellPx, cellPx);
         }
-        this._hitPolys.push({
-          cellIdx: c,
-          poly: [[x, y], [x + cellPx, y], [x + cellPx, y + cellPx], [x, y + cellPx]]
-        });
+        if (recordHits) {
+          this._hitPolys.push({
+            cellIdx: c,
+            poly: [[x, y], [x + cellPx, y], [x + cellPx, y + cellPx], [x, y + cellPx]]
+          });
+        }
       }
     }
 
@@ -380,31 +409,83 @@ class ReservoirViewer3D {
       return [screenCX + cx * invZ, screenCY - cyCam * invZ, czCam];
     };
 
-    // Build visible cell list and depth-sort back-to-front (painter's algorithm)
+    // Build visible cell list using exterior shell culling + adaptive LOD for large field models
+    const flat = this._isFlatCoords(g);
+    const nx = g.nx, ny = g.ny, nz = g.nz;
+    const iLim = Math.min(nx, this.iMax);
+    const jLim = Math.min(ny, this.jMax);
+    const kStart = this.kFilter > 0 ? Math.min(nz - 1, this.kFilter - 1) : 0;
+    const kEnd = this.kFilter > 0 ? kStart + 1 : nz;
+    const totalSliceCells = iLim * jLim * (kEnd - kStart);
+
+    // Choose adaptive horizontal/vertical stride for large models (> 15k cells) so orbit stays ~30-60 FPS
+    let ijStep = 1;
+    let kStep = 1;
+    if (totalSliceCells > 200000) { ijStep = this._isDragging ? 4 : 3; kStep = this._isDragging ? 2 : 1; }
+    else if (totalSliceCells > 50000) { ijStep = this._isDragging ? 3 : 2; }
+    else if (totalSliceCells > 15000) { ijStep = this._isDragging ? 2 : 1; }
+
+    const isVis = (i, j, k) => {
+      if (i < 0 || i >= iLim || j < 0 || j >= jLim || k < kStart || k >= kEnd) return false;
+      const idx = i + nx * (j + ny * k);
+      if (!g.actnum[idx]) return false;
+      const val = vals[idx];
+      return val !== null && val !== undefined && Number.isFinite(val) && val >= cutVal;
+    };
+
+    const cullInterior = (this.explodePct === 0 && this.kFilter === 0 && totalSliceCells > 1200);
     const cells = [];
-    const avgLayerDz = (b.zmax - b.zmin) / Math.max(1, g.nz) || 10.0;
+    const avgLayerDz = (b.zmax - b.zmin) / Math.max(1, nz) || 10.0;
     const explodeStep = (this.explodePct / 100) * avgLayerDz * 1.6;
 
-    for (let k = 0; k < g.nz; k++) {
-      if (this.kFilter > 0 && (k + 1) !== this.kFilter) continue;
-      for (let j = 0; j < Math.min(g.ny, this.jMax); j++) {
-        for (let i = 0; i < Math.min(g.nx, this.iMax); i++) {
-          const c = i + g.nx * (j + g.ny * k);
+    for (let k = kStart; k < kEnd; k += kStep) {
+      const zShift = (k - 0.5 * (nz - 1)) * explodeStep;
+      for (let j = 0; j < jLim; j += ijStep) {
+        for (let i = 0; i < iLim; i += ijStep) {
+          const c = i + nx * (j + ny * k);
           if (!g.actnum[c]) continue;
           const v = vals[c];
-          if (v === null || v === undefined || v < cutVal) continue;
+          if (v === null || v === undefined || !Number.isFinite(v) || v < cutVal) continue;
 
-          const cen = g.centers[c];
-          const sz = g.sizes[c];
-          const zShift = (k - 0.5 * (g.nz - 1)) * explodeStep;
-          const pCen = project(cen[0], cen[1], cen[2] + zShift);
-          cells.push({ c, v, x: cen[0], y: cen[1], z: cen[2] + zShift, dx: sz[0], dy: sz[1], dz: sz[2], depth: pCen[2] });
+          // Exterior surface-shell culling: skip completely hidden interior cells
+          if (cullInterior) {
+            const onBorder = (
+              i === 0 || i + ijStep >= iLim ||
+              j === 0 || j + ijStep >= jLim ||
+              k === kStart || k + kStep >= kEnd
+            );
+            if (
+              !onBorder &&
+              isVis(i - ijStep, j, k) && isVis(i + ijStep, j, k) &&
+              isVis(i, j - ijStep, k) && isVis(i, j + ijStep, k) &&
+              isVis(i, j, k - kStep) && isVis(i, j, k + kStep)
+            ) {
+              continue;
+            }
+          }
+
+          let x, y, z, dx, dy, dz;
+          if (flat) {
+            const c3 = c * 3;
+            x = g.centers[c3]; y = g.centers[c3 + 1]; z = g.centers[c3 + 2] + zShift;
+            dx = g.sizes[c3] * ijStep; dy = g.sizes[c3 + 1] * ijStep; dz = g.sizes[c3 + 2] * kStep;
+          } else {
+            const cen = g.centers[c], sz = g.sizes[c];
+            x = cen[0]; y = cen[1]; z = cen[2] + zShift;
+            dx = sz[0] * ijStep; dy = sz[1] * ijStep; dz = sz[2] * kStep;
+          }
+          const pCen = project(x, y, z);
+          cells.push({ c, v, x, y, z, dx, dy, dz, depth: pCen[2] });
         }
       }
     }
 
     // Sort farthest first
     cells.sort((a, bCell) => bCell.depth - a.depth);
+
+    // Auto-suppress dark grid outlines on very dense models so colors stay crisp and fast
+    const drawWire = this.wireframe && cells.length <= 2500;
+    const recordHits = !this._isDragging && cells.length <= 15000;
 
     // 6 faces of a box: vertex indices & face brightness multiplier for 3D depth perception
     const FACES = [
@@ -417,9 +498,10 @@ class ReservoirViewer3D {
     ];
 
     for (const cell of cells) {
-      const hx = cell.dx * 0.495;
-      const hy = cell.dy * 0.495;
-      const hz = cell.dz * 0.495;
+      const padScale = drawWire ? 0.495 : 0.52;
+      const hx = cell.dx * padScale;
+      const hy = cell.dy * padScale;
+      const hz = cell.dz * padScale;
       const x = cell.x, y = cell.y, z = cell.z;
 
       // 8 corners: 0..3 top (z - hz), 4..7 bottom (z + hz)
@@ -458,29 +540,44 @@ class ReservoirViewer3D {
         ctx.fillStyle = `rgb(${r},${gr},${bl})`;
         ctx.fill();
 
-        if (this.wireframe || isSelected) {
+        if (drawWire || isSelected) {
           ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(15,23,42,0.38)";
           ctx.lineWidth = (isSelected ? 2.2 : 0.7) * this.dpr;
           ctx.stroke();
         }
 
-        this._hitPolys.push({
-          cellIdx: cell.c,
-          poly: [[p0[0], p0[1]], [p1[0], p1[1]], [p2[0], p2[1]], [p3[0], p3[1]]]
-        });
+        if (recordHits) {
+          this._hitPolys.push({
+            cellIdx: cell.c,
+            poly: [[p0[0], p0[1]], [p1[0], p1[1]], [p2[0], p2[1]], [p3[0], p3[1]]]
+          });
+        }
       }
     }
 
     // Draw 3D Wellbores, Perforations, and Floating Wellhead Labels
     if (this.showWells && g.wells && g.wells.length) {
-      this._renderWells3D(ctx, g, project, b, avgLayerDz, explodeStep);
+      this._renderWells3D(ctx, g, project, b, avgLayerDz, explodeStep, flat);
+    }
+
+    // Draw compact LOD badge for large field models
+    if (ijStep > 1 || cullInterior) {
+      ctx.save();
+      ctx.font = `${10.5 * this.dpr}px Consolas, monospace`;
+      ctx.fillStyle = "rgba(148,163,184,0.85)";
+      ctx.textAlign = "left";
+      ctx.fillText(
+        `Grid ${nx}×${ny}×${nz} (${(nx * ny * nz).toLocaleString()} cells) · Drawn ${cells.length.toLocaleString()} surface blocks${ijStep > 1 ? ` (LOD ${ijStep}×)` : ""}`,
+        84 * this.dpr, H - 14 * this.dpr
+      );
+      ctx.restore();
     }
 
     // Draw compact 3D orientation triad in bottom-left
     this._drawAxisTriad(ctx, 44 * this.dpr, H - 44 * this.dpr, cy, sy, cp, sp);
   }
 
-  _renderWells3D(ctx, g, project, b, avgLayerDz, explodeStep) {
+  _renderWells3D(ctx, g, project, b, avgLayerDz, explodeStep, flat) {
     const zSpan = Math.max(10, b.zmax - b.zmin);
     const stickUp = zSpan * 0.65; // Visible wellbore mast rising above reservoir top
 
@@ -492,8 +589,8 @@ class ReservoirViewer3D {
       // Compute top cell and deepest perforated cell in world coordinates
       const sortedComps = [...comps].sort((a, c2) => a.k - c2.k);
       const topCellIdx = w.head_i + g.nx * (w.head_j + g.ny * 0);
-      const topCen = g.centers[topCellIdx] || g.centers[0];
-      const topSz = g.sizes[topCellIdx] || [1, 1, 1];
+      const topCen = this._getCenter(g, topCellIdx, flat) || this._getCenter(g, 0, flat);
+      const topSz = this._getSize(g, topCellIdx, flat) || [1, 1, 1];
       const topZShift = (0 - 0.5 * (g.nz - 1)) * explodeStep;
 
       const surfaceZ = (topCen[2] - topSz[2] * 0.5 + topZShift) - stickUp;
@@ -504,8 +601,8 @@ class ReservoirViewer3D {
       const perfPts = [];
       for (const cm of sortedComps) {
         const idx = cm.i + g.nx * (cm.j + g.ny * cm.k);
-        const cen = g.centers[idx];
-        const sz = g.sizes[idx];
+        const cen = this._getCenter(g, idx, flat);
+        const sz = this._getSize(g, idx, flat);
         if (!cen) continue;
         const zShift = (cm.k - 0.5 * (g.nz - 1)) * explodeStep;
         const pTop = project(cen[0], cen[1], cen[2] - sz[2] * 0.45 + zShift);

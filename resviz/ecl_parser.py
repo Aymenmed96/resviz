@@ -318,8 +318,8 @@ def _compute_geometry_from_egrid(
 
                 xc = 0.25 * (x00 + x10 + x01 + x11)
                 yc = 0.25 * (y00 + y10 + y01 + y11)
-                dx = max(1e-3, 0.5 * (abs(x10 - x00) + abs(x11 - x01)))
-                dy = max(1e-3, 0.5 * (abs(y01 - y00) + abs(y11 - y10)))
+                dx = max(1e-3, 0.5 * (math.hypot(x10 - x00, y10 - y00) + math.hypot(x11 - x01, y11 - y01)))
+                dy = max(1e-3, 0.5 * (math.hypot(x01 - x00, y01 - y00) + math.hypot(x11 - x10, y11 - y10)))
 
                 centers[c] = (xc, yc, zc)
                 sizes[c] = (dx, dy, dz)
@@ -663,6 +663,13 @@ def _extract_wells_from_deck(deck_path: Path, nx: int, ny: int, nz: int) -> List
                 if name in wells_map:
                     wells_map[name].well_type = "PROD"
 
+    for w in wells_map.values():
+        if w.well_type == "UNKNOWN":
+            if re.match(r"^(INJ|WI|GI)", w.name, re.I) or w.fluid in ("WATER", "GAS"):
+                w.well_type = "INJE"
+            elif re.match(r"^(PROD|OP|GP)", w.name, re.I) or w.fluid == "OIL":
+                w.well_type = "PROD"
+
     return list(wells_map.values())
 
 
@@ -791,6 +798,14 @@ def load_simulation_case(case_id: str, case_name: str, files: List[Path], source
                 case.static_props.get("DZ"),
                 case.static_props.get("DEPTH"),
             )
+        # Synthesize geometric static properties so .EGRID-only uploads always render immediately
+        if "DEPTH" not in case.static_props:
+            case.static_props["DEPTH"] = [c[2] for c in case.cell_centers]
+        if "DZ" not in case.static_props:
+            case.static_props["DZ"] = [s[2] for s in case.cell_sizes]
+        if "K_LAYER" not in case.static_props:
+            layer_size = case.nx * case.ny
+            case.static_props["K_LAYER"] = [float((idx // layer_size) + 1) for idx in range(ncells)]
 
     # 4. 2D Summary (.SMSPEC + .UNSMRY, falling back to .SMRY / .RSM / .CSV)
     smspec_file = by_ext.get(".smspec")
