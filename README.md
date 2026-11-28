@@ -3,8 +3,7 @@ title: ResViz
 emoji: 🛢️
 colorFrom: blue
 colorTo: indigo
-sdk: docker
-app_port: 7860
+sdk: static
 pinned: false
 license: mit
 short_description: Interactive 3D & 2D ECLIPSE / INTERSECT Reservoir Visualizer
@@ -40,9 +39,11 @@ Open `http://127.0.0.1:8501/`.
 
 ---
 
-## Free Open-Source Cloud Hosting Guide (\$0/month)
+## Free Open-Source Cloud Hosting Guide ($0/month)
 
-Because ResViz uses **only the Python 3.12 standard library** and ships with bundled `sample_data/`, a `Dockerfile`, and `render.yaml`, you can publish it on GitHub and host it live for free in minutes:
+ResViz is a **hybrid Static + Local Python app**:
+- In **Static Cloud Mode** (Hugging Face `Static` Spaces or GitHub Pages), `static/ecl_parser.js` parses binary ECLIPSE/INTERSECT files (`.EGRID`, `.GRID`, `.INIT`, `.UNRST`, `.SMSPEC`, `.UNSMRY`, `.SMRY`, `.CSV`, `.DATA`, `.PRT`) **100% locally in the user's browser** — zero backend needed, completely free forever, never sleeps, and user files never leave their computer.
+- In **Local Server Mode** (`python app.py`), it uses the Python 3.12 standard library server so you can also load local folder paths directly from disk.
 
 ### Step 1: Publish to GitHub (Open Source under MIT)
 ```bash
@@ -55,20 +56,23 @@ git remote add origin https://github.com/<your-username>/resviz.git
 git push -u origin main
 ```
 
-### Option A: Hugging Face Spaces (Recommended — Free 16 GB RAM, 2 vCPU, Docker)
+### Option A: Hugging Face Spaces — Static SDK (100% Free, Always On)
 1. Go to [huggingface.co/new-space](https://huggingface.co/new-space).
-2. Choose **Space SDK: Docker** -> **Blank**, visibility **Public**.
-3. Push this repository (the included `Dockerfile` exposes port `7860` automatically).
-4. Your live public app will be available at `https://<your-username>-resviz.hf.space`.
+2. Choose **Space SDK: Static** -> **Blank**, visibility **Public**.
+3. Push this repository (this `README.md` already has `sdk: static` configured, and root `index.html` runs the full 3D/2D app client-side):
+   ```bash
+   git remote add hf https://huggingface.co/spaces/<your-hf-username>/resviz
+   git push --force hf main
+   ```
+4. Your live public app will be available at `https://<your-hf-username>-resviz.hf.space`.
 
-### Option B: Render.com (1-Click Blueprint via `render.yaml`)
-1. Go to [render.com](https://render.com) -> **New +** -> **Blueprint**.
-2. Connect your GitHub `resviz` repository.
-3. Render automatically reads `render.yaml` (`plan: free`, `startCommand: python app.py`) and binds `$PORT`.
-4. Your app goes live at `https://resviz.onrender.com`.
+### Option B: GitHub Pages (100% Free, 2 Clicks)
+1. Open your GitHub repository -> **Settings** -> **Pages**.
+2. Under **Build and deployment**, choose **Deploy from a branch**, select **`main`** and folder **`/ (root)`**, and click **Save**.
+3. Your app goes live at `https://<your-username>.github.io/resviz/`.
 
-### Option C: Koyeb / Railway / Fly.io
-- Any platform that runs a `Dockerfile` will build and start ResViz in < 10 seconds with zero pip installs.
+### Option C: Render.com / Docker (Optional Python Backend)
+- Connect your GitHub repo on [render.com](https://render.com) (**New + -> Blueprint** using `render.yaml`) or deploy the included `Dockerfile` anywhere Docker is supported.
 
 ## License
 MIT License — see [LICENSE](LICENSE).

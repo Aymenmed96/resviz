@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ResViz — Interactive 3D &amp; 2D Reservoir Simulation Visualizer</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="./static/styles.css" />
 </head>
 <body>
   <div class="layout">
@@ -21,16 +21,20 @@
       <!-- Import Panel -->
       <div class="panel">
         <div class="panel-title">Import Simulation Output</div>
-        <div class="row">
-          <input id="dirPathInput" type="text" placeholder="Folder path (ECLIPSE / INTERSECT)" />
+        <div id="localFolderBox" class="row" style="margin-bottom:6px;">
+          <input id="dirPathInput" type="text" placeholder="Local folder path (Python server)" />
           <button id="btnLoadDir" class="btn btn-primary btn-sm">Load</button>
         </div>
+        <div class="row" style="margin-bottom:4px;">
+          <button id="btnPickFolder" class="btn btn-sm" style="width:100%;">Browse Folder (ECLIPSE / INTERSECT)</button>
+          <input id="folderUploadInput" type="file" webkitdirectory directory multiple style="display:none" />
+        </div>
         <div id="dropZone" class="dropzone">
-          <div><b>Drop files here</b> or click to upload</div>
-          <div style="font-size:10.5px;margin-top:3px;">.EGRID, .GRID, .INIT, .UNRST, .SMSPEC, .UNSMRY, .SMRY, .CSV, .PRT</div>
+          <div><b>Drop files here</b> or click to select</div>
+          <div style="font-size:10.5px;margin-top:3px;">.EGRID, .GRID, .INIT, .UNRST, .SMSPEC, .UNSMRY, .SMRY, .CSV, .DATA, .PRT</div>
           <input id="fileUploadInput" type="file" multiple style="display:none" />
         </div>
-        <div id="importStatus" class="status-toast" style="margin-top:6px;">Ready to import ECLIPSE or INTERSECT results.</div>
+        <div id="importStatus" class="status-toast" style="margin-top:6px;">Initializing ResViz...</div>
       </div>
 
       <!-- Loaded Cases -->
@@ -204,8 +208,9 @@
     </div>
   </div>
 
-  <script src="/static/viewer3d.js"></script>
-  <script src="/static/charts2d.js"></script>
-  <script src="/static/app.js"></script>
+  <script src="./static/ecl_parser.js"></script>
+  <script src="./static/viewer3d.js"></script>
+  <script src="./static/charts2d.js"></script>
+  <script src="./static/app.js"></script>
 </body>
 </html>

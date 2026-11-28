@@ -78,6 +78,13 @@ class TestResVizEndToEnd(unittest.TestCase):
         self.assertEqual(st2, 200)
         self.assertIn("ReservoirViewer3D", js3d)
 
+        st_ecl, jsecl = self.client.request("/static/ecl_parser.js")
+        self.assertEqual(st_ecl, 200)
+        self.assertIn("ClientEclParser", jsecl)
+
+        st_sd, _ = self.client.request("/sample_data/DEMO/DEMO.EGRID")
+        self.assertEqual(st_sd, 200)
+
         st3, health = self.client.request("/api/health")
         self.assertEqual(st3, 200)
         self.assertEqual(health["status"], "ok")

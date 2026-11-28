@@ -1,0 +1,554 @@
+/**
+ * Client-Side Universal ECLIPSE & INTERSECT Binary/Text Parser (Pure Browser JavaScript).
+ *
+ * Enables ResViz to run 100% serverless on Hugging Face Static Spaces and GitHub Pages:
+ *  - Binary Fortran unformatted (BE/LE auto-detect):
+ *      .EGRID, .GRID, .INIT, .UNRST, .RST, .Xnnnn, .SMSPEC, .UNSMRY
+ *  - 3D Well Extraction:
+ *      ZWEL + IWEL + ICON (binary restart) and WELSPECS + COMPDAT + WCONINJE/WCONPROD (.DATA/.INC)
+ *  - Text / Tabular:
+ *      .SMRY, .RSM, .CSV, .PRT, .MSG
+ */
+
+(function (global) {
+  const KNOWN_STATIC = new Set([
+    "PORO", "PORV", "PERMX", "PERMY", "PERMZ", "DX", "DY", "DZ", "DEPTH",
+    "NTG", "TRANX", "TRANY", "TRANZ", "MULTX", "MULTY", "MULTZ", "FIPNUM", "SATNUM", "PVTNUM", "EQLNUM"
+  ]);
+  const KNOWN_DYNAMIC = new Set([
+    "PRESSURE", "SWAT", "SOIL", "SGAS", "RS", "RV", "PBUB", "TEMP"
+  ]);
+
+  function decodeAscii(bytes, start, len) {
+    let s = "";
+    for (let i = 0; i < len; i++) s += String.fromCharCode(bytes[start + i]);
+    return s;
+  }
+
+  function decodeEclBinary(arrayBuffer) {
+    const bytes = new Uint8Array(arrayBuffer);
+    if (bytes.length < 24) return [];
+    const view = new DataView(arrayBuffer);
+
+    const beLen = view.getInt32(0, false);
+    const leLen = view.getInt32(0, true);
+    let littleEndian = false;
+    if (beLen === 16) littleEndian = false;
+    else if (leLen === 16) littleEndian = true;
+    else throw new Error(`Not a valid ECLIPSE binary file (header=${beLen}/${leLen})`);
+
+    const records = [];
+    let pos = 0;
+    const total = bytes.length;
+
+    while (pos + 24 <= total) {
+      const recLen = view.getInt32(pos, littleEndian);
+      if (recLen !== 16) break;
+      pos += 4;
+
+      const kw = decodeAscii(bytes, pos, 8).trimEnd();
+      const count = view.getInt32(pos + 8, littleEndian);
+      const dtype = decodeAscii(bytes, pos + 12, 4);
+      pos += 16;
+
+      const recEnd = view.getInt32(pos, littleEndian);
+      if (recEnd !== 16) throw new Error(`Header mismatch in ${kw}`);
+      pos += 4;
+
+      let baseType = dtype;
+      let elemSize = 0;
+      let charWidth = 8;
+      if (dtype.startsWith("C0") && /^\d+$/.test(dtype.slice(2))) {
+        baseType = "CHAR";
+        charWidth = parseInt(dtype.slice(2), 10);
+        elemSize = charWidth;
+      } else if (dtype === "INTE" || dtype === "REAL" || dtype === "LOGI") {
+        elemSize = 4;
+      } else if (dtype === "DOUB" || dtype === "CHAR") {
+        elemSize = 8;
+      } else {
+        baseType = "MESS";
+        elemSize = 0;
+      }
+
+      if (baseType === "MESS" || count <= 0) {
+        records.push({ keyword: kw, dtype, values: [] });
+        continue;
+      }
+
+      const values = [];
+      let remaining = count;
+      while (remaining > 0 && pos + 4 <= total) {
+        const blkLen = view.getInt32(pos, littleEndian);
+        pos += 4;
+        if (blkLen <= 0 || pos + blkLen + 4 > total) {
+          throw new Error(`Truncated data block in ${kw}`);
+        }
+        const nElems = Math.floor(blkLen / elemSize);
+        if (baseType === "CHAR") {
+          for (let i = 0; i < nElems; i++) {
+            values.push(decodeAscii(bytes, pos + i * charWidth, charWidth).trimEnd());
+          }
+        } else if (baseType === "INTE") {
+          for (let i = 0; i < nElems; i++) values.push(view.getInt32(pos + i * 4, littleEndian));
+        } else if (baseType === "LOGI") {
+          for (let i = 0; i < nElems; i++) values.push(view.getInt32(pos + i * 4, littleEndian) !== 0);
+        } else if (baseType === "REAL") {
+          for (let i = 0; i < nElems; i++) values.push(view.getFloat32(pos + i * 4, littleEndian));
+        } else if (baseType === "DOUB") {
+          for (let i = 0; i < nElems; i++) values.push(view.getFloat64(pos + i * 8, littleEndian));
+        }
+        pos += blkLen;
+        const blkEnd = view.getInt32(pos, littleEndian);
+        if (blkEnd !== blkLen) throw new Error(`Block trailer mismatch in ${kw}`);
+        pos += 4;
+        remaining -= nElems;
+      }
+      records.push({ keyword: kw, dtype, values });
+    }
+    return records;
+  }
+
+  function expandActiveToFull(values, actnum, ncells) {
+    if (values.length === ncells) return values.map(v => Number(v));
+    let nAct = 0;
+    for (let i = 0; i < actnum.length; i++) if (actnum[i]) nAct++;
+    if (values.length === nAct && actnum.length === ncells) {
+      const full = new Array(ncells).fill(null);
+      let ai = 0;
+      for (let i = 0; i < ncells; i++) {
+        if (actnum[i]) full[i] = Number(values[ai++]);
+      }
+      return full;
+    }
+    const out = values.slice(0, ncells).map(v => Number(v));
+    while (out.length < ncells) out.push(null);
+    return out;
+  }
+
+  function computeGeometryFromEgrid(nx, ny, nz, coord, zcorn) {
+    const ncells = nx * ny * nz;
+    const centers = new Array(ncells);
+    const sizes = new Array(ncells);
+    const nx2 = 2 * nx, ny2 = 2 * ny, layerStride = nx2 * ny2;
+
+    const pillarXY = (pi, pj, z) => {
+      const base = 6 * (pi + (nx + 1) * pj);
+      const x1 = coord[base], y1 = coord[base + 1], z1 = coord[base + 2];
+      const x2 = coord[base + 3], y2 = coord[base + 4], z2 = coord[base + 5];
+      if (Math.abs(z2 - z1) < 1e-9) return [x1, y1];
+      const t = (z - z1) / (z2 - z1);
+      return [x1 + t * (x2 - x1), y1 + t * (y2 - y1)];
+    };
+
+    for (let k = 0; k < nz; k++) {
+      const zTopBase = (2 * k) * layerStride;
+      const zBotBase = (2 * k + 1) * layerStride;
+      for (let j = 0; j < ny; j++) {
+        for (let i = 0; i < nx; i++) {
+          const c = i + nx * (j + ny * k);
+          const zt = 0.25 * (
+            zcorn[zTopBase + (2 * j) * nx2 + (2 * i)] +
+            zcorn[zTopBase + (2 * j) * nx2 + (2 * i + 1)] +
+            zcorn[zTopBase + (2 * j + 1) * nx2 + (2 * i)] +
+            zcorn[zTopBase + (2 * j + 1) * nx2 + (2 * i + 1)]
+          );
+          const zb = 0.25 * (
+            zcorn[zBotBase + (2 * j) * nx2 + (2 * i)] +
+            zcorn[zBotBase + (2 * j) * nx2 + (2 * i + 1)] +
+            zcorn[zBotBase + (2 * j + 1) * nx2 + (2 * i)] +
+            zcorn[zBotBase + (2 * j + 1) * nx2 + (2 * i + 1)]
+          );
+          const zc = 0.5 * (zt + zb);
+          const dz = Math.max(1e-3, Math.abs(zb - zt));
+
+          const [x00, y00] = pillarXY(i, j, zc);
+          const [x10, y10] = pillarXY(i + 1, j, zc);
+          const [x01, y01] = pillarXY(i, j + 1, zc);
+          const [x11, y11] = pillarXY(i + 1, j + 1, zc);
+
+          centers[c] = [0.25 * (x00 + x10 + x01 + x11), 0.25 * (y00 + y10 + y01 + y11), zc];
+          sizes[c] = [
+            Math.max(1e-3, 0.5 * (Math.abs(x10 - x00) + Math.abs(x11 - x01))),
+            Math.max(1e-3, 0.5 * (Math.abs(y01 - y00) + Math.abs(y11 - y10))),
+            dz
+          ];
+        }
+      }
+    }
+    return { centers, sizes };
+  }
+
+  function computeGeometryFallback(nx, ny, nz, staticProps) {
+    const ncells = nx * ny * nz;
+    const dx = staticProps.DX || new Array(ncells).fill(50);
+    const dy = staticProps.DY || new Array(ncells).fill(50);
+    const dz = staticProps.DZ || new Array(ncells).fill(10);
+    const depth = staticProps.DEPTH;
+    const xC = [], yC = [];
+    let acc = 0;
+    for (let i = 0; i < nx; i++) { const w = dx[i] || 50; xC.push(acc + 0.5 * w); acc += w; }
+    acc = 0;
+    for (let j = 0; j < ny; j++) { const w = dy[j * nx] || 50; yC.push(acc + 0.5 * w); acc += w; }
+
+    const centers = new Array(ncells), sizes = new Array(ncells);
+    for (let k = 0; k < nz; k++) {
+      for (let j = 0; j < ny; j++) {
+        for (let i = 0; i < nx; i++) {
+          const c = i + nx * (j + ny * k);
+          const dxi = dx[c] || 50, dyi = dy[c] || 50, dzi = dz[c] || 10;
+          const zc = (depth && depth[c] != null) ? depth[c] : (k + 0.5) * dzi;
+          centers[c] = [xC[i], yC[j], zc];
+          sizes[c] = [dxi, dyi, dzi];
+        }
+      }
+    }
+    return { centers, sizes };
+  }
+
+  function extractWellsFromRestart(recs, nx, ny, nz) {
+    let ih = null, zwel = null, iwel = null, icon = null;
+    for (const r of recs) {
+      if (r.keyword === "INTEHEAD" && r.values.length >= 34) ih = r.values;
+      else if (r.keyword === "ZWEL" && r.values.length) zwel = r.values;
+      else if (r.keyword === "IWEL" && r.values.length) iwel = r.values;
+      else if (r.keyword === "ICON" && r.values.length) icon = r.values;
+    }
+    if (!ih || !zwel || !iwel || !icon) return [];
+    const nwells = ih[16], ncwmax = Math.max(1, ih[17]), niwelz = Math.max(1, ih[24]);
+    const nzwelz = Math.max(1, ih[27]), niconz = Math.max(1, ih[32]);
+    if (nwells <= 0) return [];
+
+    const wells = [];
+    for (let w = 0; w < nwells; w++) {
+      if (w * nzwelz >= zwel.length || (w + 1) * niwelz > iwel.length) break;
+      const name = String(zwel[w * nzwelz]).trim();
+      if (!name) continue;
+      const baseW = w * niwelz;
+      const hi = Math.max(0, Math.min(nx - 1, iwel[baseW] - 1));
+      const hj = Math.max(0, Math.min(ny - 1, iwel[baseW + 1] - 1));
+      const ncomp = Math.max(0, Math.min(ncwmax, iwel[baseW + 4] || 0));
+      const tcode = iwel[baseW + 6] || 1;
+      const well_type = tcode === 1 ? "PROD" : (tcode >= 2 && tcode <= 4 ? "INJE" : "UNKNOWN");
+      const fluid = tcode === 4 ? "GAS" : (tcode === 3 ? "WATER" : "OIL");
+
+      const completions = [];
+      for (let c = 0; c < ncomp; c++) {
+        const b = (w * ncwmax + c) * niconz;
+        if (b + 6 > icon.length) break;
+        completions.push({
+          i: Math.max(0, Math.min(nx - 1, icon[b + 1] - 1)),
+          j: Math.max(0, Math.min(ny - 1, icon[b + 2] - 1)),
+          k: Math.max(0, Math.min(nz - 1, icon[b + 3] - 1)),
+          status: icon[b + 5] > 0 ? "OPEN" : "SHUT"
+        });
+      }
+      wells.push({ name, well_type, fluid, head_i: hi, head_j: hj, completions });
+    }
+    return wells;
+  }
+
+  function extractWellsFromTextFiles(textByName, nx, ny, nz) {
+    const allText = Object.entries(textByName)
+      .filter(([k]) => /\.(data|inc)$/i.test(k))
+      .map(([, v]) => v)
+      .join("\n");
+    if (!allText) return [];
+
+    const cleaned = allText.split(/\r?\n/).map(ln => ln.split("--")[0]).join("\n");
+    const tokens = cleaned.match(/'[^']*'|"[^"]*"|\/|[A-Za-z0-9_.*+-]+/g) || [];
+    const expand = tok => {
+      if ((tok.startsWith("'") && tok.endsWith("'")) || (tok.startsWith('"') && tok.endsWith('"'))) return [tok.slice(1, -1)];
+      if (tok.includes("*")) {
+        const [l, r] = tok.split("*", 2);
+        if (/^\d+$/.test(l)) return new Array(parseInt(l, 10)).fill(r === "" ? null : r);
+      }
+      return [tok];
+    };
+    const readTable = idx => {
+      const recs = [];
+      while (idx < tokens.length) {
+        if (tokens[idx] === "/") { idx++; break; }
+        const rec = [];
+        while (idx < tokens.length && tokens[idx] !== "/") { rec.push(...expand(tokens[idx++])); }
+        if (idx < tokens.length && tokens[idx] === "/") idx++;
+        if (!rec.length) break;
+        recs.push(rec);
+      }
+      return [recs, idx];
+    };
+
+    const map = {};
+    let i = 0;
+    while (i < tokens.length) {
+      const kw = tokens[i++].toUpperCase();
+      if (kw === "WELSPECS") {
+        const [recs, ni] = readTable(i); i = ni;
+        for (const r of recs) {
+          const name = String(r[0] || "WELL").replace(/^['"]|['"]$/g, "");
+          map[name] = {
+            name, well_type: "UNKNOWN", fluid: String(r[5] || "OIL").toUpperCase(),
+            head_i: Math.max(0, (parseInt(r[2], 10) || 1) - 1),
+            head_j: Math.max(0, (parseInt(r[3], 10) || 1) - 1),
+            completions: []
+          };
+        }
+      } else if (kw === "COMPDAT") {
+        const [recs, ni] = readTable(i); i = ni;
+        for (const r of recs) {
+          const name = String(r[0] || "WELL").replace(/^['"]|['"]$/g, "");
+          const ci = Math.max(0, (parseInt(r[1], 10) || 1) - 1);
+          const cj = Math.max(0, (parseInt(r[2], 10) || 1) - 1);
+          const k1 = Math.max(0, (parseInt(r[3], 10) || 1) - 1);
+          const k2 = Math.max(k1, (parseInt(r[4], 10) || (k1 + 1)) - 1);
+          const st = String(r[5] || "OPEN").toUpperCase();
+          if (!map[name]) map[name] = { name, well_type: "UNKNOWN", fluid: "OIL", head_i: ci, head_j: cj, completions: [] };
+          for (let ck = k1; ck <= k2; ck++) {
+            const exists = map[name].completions.some(x => x.i === ci && x.j === cj && x.k === ck);
+            if (!exists) map[name].completions.push({ i: Math.min(nx - 1, ci), j: Math.min(ny - 1, cj), k: Math.min(nz - 1, ck), status: st });
+          }
+        }
+      } else if (kw === "WCONINJE") {
+        const [recs, ni] = readTable(i); i = ni;
+        for (const r of recs) {
+          const name = String(r[0] || "").replace(/^['"]|['"]$/g, "");
+          if (map[name]) { map[name].well_type = "INJE"; map[name].fluid = String(r[1] || "WATER").toUpperCase(); }
+        }
+      } else if (kw === "WCONPROD") {
+        const [recs, ni] = readTable(i); i = ni;
+        for (const r of recs) {
+          const name = String(r[0] || "").replace(/^['"]|['"]$/g, "");
+          if (map[name]) { map[name].well_type = "PROD"; }
+        }
+      }
+    }
+    return Object.values(map);
+  }
+
+  function parseAsciiSummary(text, isCsv) {
+    const vectors = {}, units = {};
+    const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    if (isCsv) {
+      if (lines.length < 2) return { vectors, units };
+      const headers = lines[0].split(",").map(s => s.trim());
+      let start = 1;
+      if (Number.isNaN(Number(lines[1].split(",")[0]))) {
+        const uCols = lines[1].split(",");
+        headers.forEach((h, i) => { units[h] = (uCols[i] || "").trim(); });
+        start = 2;
+      }
+      headers.forEach(h => { vectors[h] = []; });
+      for (let r = start; r < lines.length; r++) {
+        const cols = lines[r].split(",").map(Number);
+        if (cols.length < headers.length || cols.some(Number.isNaN)) continue;
+        headers.forEach((h, i) => vectors[h].push(cols[i]));
+      }
+      return { vectors, units };
+    }
+
+    const hIdx = lines.findIndex(l => l.toUpperCase().startsWith("TIME"));
+    if (hIdx < 0) return { vectors, units };
+    const headers = lines[hIdx].split(/\s+/);
+    let start = hIdx + 1;
+    if (start < lines.length && !/^[+-]?\d/.test(lines[start])) {
+      const utoks = lines[start].split(/\s+/);
+      if (utoks.length === headers.length) headers.forEach((h, i) => { units[h] = utoks[i] === "-" ? "" : utoks[i]; });
+      start++;
+    }
+    while (start < lines.length && /^[-=]+$/.test(lines[start])) start++;
+    headers.forEach(h => { vectors[h] = []; });
+    for (let r = start; r < lines.length; r++) {
+      const cols = lines[r].split(/\s+/).map(Number);
+      if (cols.length < headers.length || cols.some(Number.isNaN)) continue;
+      headers.forEach((h, i) => vectors[h].push(cols[i]));
+    }
+    return { vectors, units };
+  }
+
+  /**
+   * Parse a bundle of {name, buffer: ArrayBuffer} objects into a full ResViz in-memory case.
+   */
+  function parseCaseFiles(caseId, caseName, fileItems, sourceLabel = "Browser Local") {
+    const byExt = {};
+    const stepRst = [];
+    const textByName = {};
+    const decoder = new TextDecoder("utf-8");
+
+    for (const item of fileItems) {
+      const fname = item.name.split(/[\\/]/).pop();
+      const m = fname.match(/(\.[^.]+)$/);
+      const ext = m ? m[1].toLowerCase() : "";
+      if (/^\.x\d{4}$/.test(ext)) stepRst.push({ name: fname, buffer: item.buffer });
+      else byExt[ext] = { name: fname, buffer: item.buffer };
+      if (/\.(data|inc|prt|msg|smry|rsm|csv)$/i.test(fname)) {
+        textByName[fname] = decoder.decode(item.buffer);
+      }
+    }
+
+    let nx = 0, ny = 0, nz = 0, unitSystem = "METRIC";
+    let actnum = [], coord = null, zcorn = null;
+    const staticProps = {};
+    const dynamicSteps = [];
+    let wells3d = [];
+    const summaryVectors = {};
+    const summaryUnits = {};
+    const logs = {};
+    let sourceFormat = "ECLIPSE/INTERSECT Binary";
+
+    // 1. Grid (.EGRID / .GRID)
+    const gridItem = byExt[".egrid"] || byExt[".grid"];
+    if (gridItem) {
+      for (const r of decodeEclBinary(gridItem.buffer)) {
+        if (r.keyword === "GRIDUNIT" && r.values.length) {
+          unitSystem = /FEET|FT/i.test(String(r.values[0])) ? "FIELD" : "METRIC";
+        } else if (r.keyword === "GRIDHEAD" && r.values.length >= 4) {
+          nx = r.values[1]; ny = r.values[2]; nz = r.values[3];
+        } else if (r.keyword === "COORD") coord = r.values;
+        else if (r.keyword === "ZCORN") zcorn = r.values;
+        else if (r.keyword === "ACTNUM") actnum = r.values;
+      }
+    }
+
+    // 2. Init (.INIT)
+    if (byExt[".init"]) {
+      const rawInit = {};
+      for (const r of decodeEclBinary(byExt[".init"].buffer)) {
+        if (r.keyword === "INTEHEAD" && r.values.length >= 12) {
+          if (!nx) { nx = r.values[8]; ny = r.values[9]; nz = r.values[10]; }
+          if (r.values[2] === 2) unitSystem = "FIELD";
+          else if (r.values[2] === 1) unitSystem = "METRIC";
+        } else if ((r.dtype === "REAL" || r.dtype === "DOUB" || r.dtype === "INTE") && KNOWN_STATIC.has(r.keyword)) {
+          rawInit[r.keyword] = r.values;
+        }
+      }
+      const ncells = nx * ny * nz;
+      if (ncells > 0) {
+        if (!actnum.length) actnum = new Array(ncells).fill(1);
+        for (const [k, v] of Object.entries(rawInit)) {
+          staticProps[k] = expandActiveToFull(v, actnum, ncells);
+        }
+      }
+    }
+
+    // 3. Restart (.UNRST / .RST / .Xnnnn)
+    const rstSources = byExt[".unrst"] ? [byExt[".unrst"]] : (byExt[".rst"] ? [byExt[".rst"]] : stepRst.sort((a, b) => a.name.localeCompare(b.name)));
+    const allRstRecs = [];
+    for (const src of rstSources) {
+      const recs = decodeEclBinary(src.buffer);
+      allRstRecs.push(...recs);
+      let cur = null;
+      for (const r of recs) {
+        if (r.keyword === "SEQNUM") {
+          if (cur) dynamicSteps.push(cur);
+          cur = { seqnum: r.values[0] ?? dynamicSteps.length, time_days: 0, props: {} };
+        } else if (r.keyword === "INTEHEAD" && r.values.length >= 12) {
+          if (!cur) cur = { seqnum: dynamicSteps.length, time_days: 0, props: {} };
+          if (!nx) { nx = r.values[8]; ny = r.values[9]; nz = r.values[10]; }
+          if (!actnum.length && nx * ny * nz > 0) actnum = new Array(nx * ny * nz).fill(1);
+        } else if (r.keyword === "DOUBHEAD" && r.values.length && cur) {
+          cur.time_days = Number(r.values[0]);
+        } else if (r.keyword === "ENDSOL") {
+          if (cur) { dynamicSteps.push(cur); cur = null; }
+        } else if (cur && (r.dtype === "REAL" || r.dtype === "DOUB") && nx * ny * nz > 0) {
+          if (KNOWN_DYNAMIC.has(r.keyword) || r.values.length === nx * ny * nz) {
+            cur.props[r.keyword] = expandActiveToFull(r.values, actnum, nx * ny * nz);
+          }
+        }
+      }
+      if (cur && Object.keys(cur.props).length) dynamicSteps.push(cur);
+    }
+
+    const ncells = nx * ny * nz;
+    let centers = [], sizes = [], bounds = { xmin: 0, xmax: 1, ymin: 0, ymax: 1, zmin: 0, zmax: 1 };
+    if (ncells > 0) {
+      if (!actnum.length) actnum = new Array(ncells).fill(1);
+      const geom = (coord && zcorn && zcorn.length === 8 * ncells)
+        ? computeGeometryFromEgrid(nx, ny, nz, coord, zcorn)
+        : computeGeometryFallback(nx, ny, nz, staticProps);
+      centers = geom.centers;
+      sizes = geom.sizes;
+      let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity, zmin = Infinity, zmax = -Infinity;
+      for (const c of centers) {
+        if (c[0] < xmin) xmin = c[0]; if (c[0] > xmax) xmax = c[0];
+        if (c[1] < ymin) ymin = c[1]; if (c[1] > ymax) ymax = c[1];
+        if (c[2] < zmin) zmin = c[2]; if (c[2] > zmax) zmax = c[2];
+      }
+      bounds = { xmin, xmax, ymin, ymax, zmin, zmax };
+    }
+
+    // Wells (binary ZWEL/IWEL/ICON first, fallback to .DATA/.INC WELSPECS/COMPDAT)
+    if (allRstRecs.length) wells3d = extractWellsFromRestart(allRstRecs, nx, ny, nz);
+    if (!wells3d.length && ncells > 0) wells3d = extractWellsFromTextFiles(textByName, nx, ny, nz);
+
+    // 4. Summary (.SMSPEC + .UNSMRY or ASCII .SMRY/.RSM/.CSV)
+    if (byExt[".smspec"] && byExt[".unsmry"]) {
+      const spec = {};
+      for (const r of decodeEclBinary(byExt[".smspec"].buffer)) spec[r.keyword] = r.values;
+      const kws = spec.KEYWORDS || [];
+      const wgs = spec.WGNAMES || [];
+      const uls = spec.UNITS || [];
+      const keys = kws.map((kw, idx) => {
+        const wg = wgs[idx] || ":+:+:+:+";
+        const key = (wg && wg !== ":+:+:+:+") ? `${kw}:${wg}` : kw;
+        summaryVectors[key] = [];
+        summaryUnits[key] = String(uls[idx] || "").trim();
+        return key;
+      });
+      for (const r of decodeEclBinary(byExt[".unsmry"].buffer)) {
+        if (r.keyword === "PARAMS") {
+          for (let i = 0; i < Math.min(keys.length, r.values.length); i++) {
+            summaryVectors[keys[i]].push(Number(r.values[i]));
+          }
+        }
+      }
+    } else {
+      const asciiItem = byExt[".smry"] || byExt[".rsm"] || byExt[".csv"];
+      if (asciiItem) {
+        const isCsv = asciiItem.name.toLowerCase().endsWith(".csv");
+        sourceFormat = isCsv ? "ASCII/CSV (.CSV)" : "ASCII Summary (.SMRY)";
+        const parsed = parseAsciiSummary(textByName[asciiItem.name], isCsv);
+        Object.assign(summaryVectors, parsed.vectors);
+        Object.assign(summaryUnits, parsed.units);
+      }
+    }
+
+    // 5. Logs
+    for (const ext of [".prt", ".msg"]) {
+      if (byExt[ext]) logs[byExt[ext].name] = textByName[byExt[ext].name].slice(0, 200000);
+    }
+
+    const dynNames = dynamicSteps.length ? Object.keys(dynamicSteps[0].props).sort() : [];
+    const has3d = ncells > 0 && centers.length > 0;
+    const has2d = Object.keys(summaryVectors).length > 1;
+
+    const meta = {
+      case_id: caseId,
+      name: caseName,
+      source_format: sourceFormat,
+      source_dir: sourceLabel,
+      files: fileItems.map(f => f.name.split(/[\\/]/).pop()).sort(),
+      has_3d: has3d,
+      has_2d: has2d,
+      unit_system: unitSystem,
+      grid: { nx, ny, nz, ncells, nactive: actnum.filter(Boolean).length },
+      static_properties: Object.keys(staticProps).sort(),
+      dynamic_properties: dynNames,
+      timesteps: dynamicSteps.map(s => ({ seqnum: s.seqnum, time_days: Math.round(s.time_days * 1000) / 1000 })),
+      summary_count: Object.keys(summaryVectors).length,
+      wells_3d: wells3d,
+      summary_units: summaryUnits,
+      log_files: Object.keys(logs).sort()
+    };
+
+    return {
+      meta,
+      gridPayload: has3d ? { nx, ny, nz, unit_system: unitSystem, actnum, centers, sizes, wells: wells3d, bounds } : null,
+      staticProps,
+      dynamicSteps,
+      summaryPayload: { case_id: caseId, name: caseName, unit_system: unitSystem, units: summaryUnits, vectors: summaryVectors },
+      logs
+    };
+  }
+
+  global.ClientEclParser = { decodeEclBinary, parseCaseFiles };
+})(typeof window !== "undefined" ? window : globalThis);
