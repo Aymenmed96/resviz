@@ -58,9 +58,9 @@
       let baseType = dtype;
       let elemSize = 0;
       let charWidth = 8;
-      if (dtype.startsWith("C0") && /^\d+$/.test(dtype.slice(2))) {
+      if (/^C\d{3}$/.test(dtype)) {
         baseType = "CHAR";
-        charWidth = parseInt(dtype.slice(2), 10);
+        charWidth = parseInt(dtype.slice(1), 10);
         elemSize = charWidth;
       } else if (dtype === "INTE" || dtype === "REAL" || dtype === "LOGI") {
         elemSize = 4;
@@ -207,50 +207,69 @@
   }
 
   function extractWellsFromRestart(recs, nx, ny, nz) {
-    let ih = null, zwel = null, iwel = null, icon = null;
+    // Group records per report step so early/late steps with NWELLS=0 or missing ZWEL
+    // never overwrite valid INTEHEAD/ZWEL/IWEL/ICON blocks from other steps.
+    const steps = [];
+    let cur = { ih: null, zwel: null, iwel: null, icon: null };
     for (const r of recs) {
-      if (r.keyword === "INTEHEAD" && r.values.length >= 34) ih = r.values;
-      else if (r.keyword === "ZWEL" && r.values.length) zwel = r.values;
-      else if (r.keyword === "IWEL" && r.values.length) iwel = r.values;
-      else if (r.keyword === "ICON" && r.values.length) icon = r.values;
-    }
-    if (!ih || !zwel || !iwel || !icon) return [];
-    const nwells = ih[16], ncwmax = Math.max(1, ih[17]), niwelz = Math.max(1, ih[24]);
-    const nzwelz = Math.max(1, ih[27]), niconz = Math.max(1, ih[32]);
-    if (nwells <= 0) return [];
-
-    const wells = [];
-    for (let w = 0; w < nwells; w++) {
-      if (w * nzwelz >= zwel.length || (w + 1) * niwelz > iwel.length) break;
-      const name = String(zwel[w * nzwelz]).trim();
-      if (!name) continue;
-      const baseW = w * niwelz;
-      const hi = Math.max(0, Math.min(nx - 1, iwel[baseW] - 1));
-      const hj = Math.max(0, Math.min(ny - 1, iwel[baseW + 1] - 1));
-      const ncomp = Math.max(0, Math.min(ncwmax, iwel[baseW + 4] || 0));
-      const tcode = iwel[baseW + 6] || 1;
-      const well_type = tcode === 1 ? "PROD" : (tcode >= 2 && tcode <= 4 ? "INJE" : "UNKNOWN");
-      const fluid = tcode === 4 ? "GAS" : (tcode === 3 ? "WATER" : "OIL");
-
-      const completions = [];
-      for (let c = 0; c < ncomp; c++) {
-        const b = (w * ncwmax + c) * niconz;
-        if (b + 6 > icon.length) break;
-        completions.push({
-          i: Math.max(0, Math.min(nx - 1, icon[b + 1] - 1)),
-          j: Math.max(0, Math.min(ny - 1, icon[b + 2] - 1)),
-          k: Math.max(0, Math.min(nz - 1, icon[b + 3] - 1)),
-          status: icon[b + 5] > 0 ? "OPEN" : "SHUT"
-        });
+      if (r.keyword === "SEQNUM" || (r.keyword === "INTEHEAD" && cur.ih && cur.zwel)) {
+        if (cur.ih && cur.zwel && cur.iwel && cur.icon) steps.push(cur);
+        cur = { ih: null, zwel: null, iwel: null, icon: null };
       }
-      wells.push({ name, well_type, fluid, head_i: hi, head_j: hj, completions });
+      if (r.keyword === "INTEHEAD" && r.values.length >= 34) cur.ih = r.values;
+      else if (r.keyword === "ZWEL" && r.values.length) cur.zwel = r.values;
+      else if (r.keyword === "IWEL" && r.values.length) cur.iwel = r.values;
+      else if (r.keyword === "ICON" && r.values.length) cur.icon = r.values;
     }
-    return wells;
+    if (cur.ih && cur.zwel && cur.iwel && cur.icon) steps.push(cur);
+    if (!steps.length) return [];
+
+    const wellMap = new Map();
+    for (const st of steps) {
+      const { ih, zwel, iwel, icon } = st;
+      const nwells = ih[16];
+      const ncwmax = Math.max(1, ih[17]);
+      const niwelz = Math.max(1, ih[24]);
+      const nzwelz = Math.max(1, ih[27]);
+      const niconz = Math.max(1, ih[32]);
+      if (nwells <= 0) continue;
+
+      for (let w = 0; w < nwells; w++) {
+        if (w * nzwelz >= zwel.length || (w + 1) * niwelz > iwel.length) break;
+        const name = String(zwel[w * nzwelz]).trim();
+        if (!name) continue;
+        const baseW = w * niwelz;
+        const rawHi = iwel[baseW];
+        const rawHj = iwel[baseW + 1];
+        const ncomp = Math.max(0, Math.min(ncwmax, iwel[baseW + 4] || 0));
+        const tcode = Math.abs(iwel[baseW + 6] || 1);
+        const well_type = tcode === 1 ? "PROD" : (tcode >= 2 && tcode <= 5 ? "INJE" : "UNKNOWN");
+        const fluid = tcode === 4 ? "GAS" : (tcode === 3 || tcode === 5 ? "WATER" : "OIL");
+
+        const completions = [];
+        for (let c = 0; c < ncomp; c++) {
+          const b = (w * ncwmax + c) * niconz;
+          if (b + 6 > icon.length) break;
+          const ci = icon[b + 1], cj = icon[b + 2], ck = icon[b + 3];
+          if (ci <= 0 && cj <= 0 && ck <= 0) continue;
+          completions.push({
+            i: Math.max(0, Math.min(nx - 1, ci - 1)),
+            j: Math.max(0, Math.min(ny - 1, cj - 1)),
+            k: Math.max(0, Math.min(nz - 1, ck - 1)),
+            status: icon[b + 5] > 0 ? "OPEN" : "SHUT"
+          });
+        }
+        const hi = rawHi > 0 ? Math.max(0, Math.min(nx - 1, rawHi - 1)) : (completions[0]?.i ?? 0);
+        const hj = rawHj > 0 ? Math.max(0, Math.min(ny - 1, rawHj - 1)) : (completions[0]?.j ?? 0);
+        wellMap.set(name, { name, well_type, fluid, head_i: hi, head_j: hj, completions });
+      }
+    }
+    return Array.from(wellMap.values());
   }
 
   function extractWellsFromTextFiles(textByName, nx, ny, nz) {
     const allText = Object.entries(textByName)
-      .filter(([k]) => /\.(data|inc)$/i.test(k))
+      .filter(([k]) => /\.(data|inc|sch|wel)$/i.test(k))
       .map(([, v]) => v)
       .join("\n");
     if (!allText) return [];
@@ -286,26 +305,27 @@
         const [recs, ni] = readTable(i); i = ni;
         for (const r of recs) {
           const name = String(r[0] || "WELL").replace(/^['"]|['"]$/g, "");
+          const hi = r[2] != null && !Number.isNaN(parseInt(r[2], 10)) ? Math.max(0, parseInt(r[2], 10) - 1) : 0;
+          const hj = r[3] != null && !Number.isNaN(parseInt(r[3], 10)) ? Math.max(0, parseInt(r[3], 10) - 1) : 0;
           map[name] = {
             name, well_type: "UNKNOWN", fluid: String(r[5] || "OIL").toUpperCase(),
-            head_i: Math.max(0, (parseInt(r[2], 10) || 1) - 1),
-            head_j: Math.max(0, (parseInt(r[3], 10) || 1) - 1),
-            completions: []
+            head_i: hi, head_j: hj, completions: []
           };
         }
       } else if (kw === "COMPDAT") {
         const [recs, ni] = readTable(i); i = ni;
         for (const r of recs) {
           const name = String(r[0] || "WELL").replace(/^['"]|['"]$/g, "");
-          const ci = Math.max(0, (parseInt(r[1], 10) || 1) - 1);
-          const cj = Math.max(0, (parseInt(r[2], 10) || 1) - 1);
+          const existing = map[name];
+          const parsedI = (r[1] != null && !Number.isNaN(parseInt(r[1], 10))) ? Math.max(0, parseInt(r[1], 10) - 1) : (existing ? existing.head_i : 0);
+          const parsedJ = (r[2] != null && !Number.isNaN(parseInt(r[2], 10))) ? Math.max(0, parseInt(r[2], 10) - 1) : (existing ? existing.head_j : 0);
           const k1 = Math.max(0, (parseInt(r[3], 10) || 1) - 1);
           const k2 = Math.max(k1, (parseInt(r[4], 10) || (k1 + 1)) - 1);
           const st = String(r[5] || "OPEN").toUpperCase();
-          if (!map[name]) map[name] = { name, well_type: "UNKNOWN", fluid: "OIL", head_i: ci, head_j: cj, completions: [] };
+          if (!map[name]) map[name] = { name, well_type: "UNKNOWN", fluid: "OIL", head_i: parsedI, head_j: parsedJ, completions: [] };
           for (let ck = k1; ck <= k2; ck++) {
-            const exists = map[name].completions.some(x => x.i === ci && x.j === cj && x.k === ck);
-            if (!exists) map[name].completions.push({ i: Math.min(nx - 1, ci), j: Math.min(ny - 1, cj), k: Math.min(nz - 1, ck), status: st });
+            const exists = map[name].completions.some(x => x.i === parsedI && x.j === parsedJ && x.k === ck);
+            if (!exists) map[name].completions.push({ i: Math.min(nx - 1, parsedI), j: Math.min(ny - 1, parsedJ), k: Math.min(nz - 1, ck), status: st });
           }
         }
       } else if (kw === "WCONINJE") {
@@ -380,7 +400,7 @@
       const ext = m ? m[1].toLowerCase() : "";
       if (/^\.x\d{4}$/.test(ext)) stepRst.push({ name: fname, buffer: item.buffer });
       else byExt[ext] = { name: fname, buffer: item.buffer };
-      if (/\.(data|inc|prt|msg|smry|rsm|csv)$/i.test(fname)) {
+      if (/\.(data|inc|sch|wel|prt|msg|smry|rsm|csv)$/i.test(fname)) {
         textByName[fname] = decoder.decode(item.buffer);
       }
     }

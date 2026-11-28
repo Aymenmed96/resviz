@@ -88,10 +88,10 @@ def decode_ecl_binary(data: bytes) -> List[EclRecord]:
             raise ValueError(f"Header marker mismatch for '{kw}': {rec_len} != {rec_end}")
         pos += 4
 
-        # Handle C0nn fixed-width string types used by newer ECLIPSE / INTERSECT versions
+        # Handle Cnnn fixed-width string types used by newer ECLIPSE / INTERSECT versions
         char_width = 8
-        if dtype.startswith("C0") and dtype[2:].isdigit():
-            char_width = int(dtype[2:])
+        if len(dtype) == 4 and dtype[0] == "C" and dtype[1:].isdigit():
+            char_width = int(dtype[1:])
             base_type = "CHAR"
             elem_size = char_width
         elif dtype in TYPE_META:
@@ -478,75 +478,88 @@ def discover_cases_in_directory(directory: Path) -> List[Tuple[str, List[Path]]]
 
 def _extract_wells_from_restart_records(recs: List[EclRecord], nx: int, ny: int, nz: int) -> List[Well3D]:
     """
-    Parse standard ECLIPSE / INTERSECT binary well records from .UNRST / .RST:
+    Parse standard ECLIPSE / INTERSECT binary well records from .UNRST / .RST per report step:
       INTEHEAD[16]=NWELLS, [17]=NCWMAX, [24]=NIWELZ, [27]=NZWELZ, [32]=NICONZ
-      ZWEL (CHAR): well names (stride NZWELZ, name at slot 0)
+      ZWEL (CHAR/Cnnn): well names (stride NZWELZ, name at slot 0)
       IWEL (INTE): well head I (idx 0), J (idx 1), ncomp (idx 4), well_type (idx 6: 1=PROD, 2=OIL INJ, 3=WAT INJ, 4=GAS INJ)
       ICON (INTE): completion I (idx 1), J (idx 2), K (idx 3), status (idx 5: >0 OPEN)
     """
-    intehead: Optional[List[int]] = None
-    zwel: Optional[List[str]] = None
-    iwel: Optional[List[int]] = None
-    icon: Optional[List[int]] = None
+    steps: List[Dict[str, Any]] = []
+    cur: Dict[str, Any] = {"ih": None, "zwel": None, "iwel": None, "icon": None}
 
-    # Use the latest step that contains ZWEL + IWEL + ICON
     for r in recs:
+        if r.keyword == "SEQNUM" or (r.keyword == "INTEHEAD" and cur["ih"] and cur["zwel"]):
+            if cur["ih"] and cur["zwel"] and cur["iwel"] and cur["icon"]:
+                steps.append(cur)
+            cur = {"ih": None, "zwel": None, "iwel": None, "icon": None}
         if r.keyword == "INTEHEAD" and len(r.values) >= 34:
-            intehead = [int(v) for v in r.values]
+            cur["ih"] = [int(v) for v in r.values]
         elif r.keyword == "ZWEL" and r.values:
-            zwel = [str(v).strip() for v in r.values]
+            cur["zwel"] = [str(v).strip() for v in r.values]
         elif r.keyword == "IWEL" and r.values:
-            iwel = [int(v) for v in r.values]
+            cur["iwel"] = [int(v) for v in r.values]
         elif r.keyword == "ICON" and r.values:
-            icon = [int(v) for v in r.values]
+            cur["icon"] = [int(v) for v in r.values]
+    if cur["ih"] and cur["zwel"] and cur["iwel"] and cur["icon"]:
+        steps.append(cur)
 
-    if not (intehead and zwel and iwel and icon):
+    if not steps:
         return []
 
-    nwells = intehead[16]
-    ncwmax = max(1, intehead[17])
-    niwelz = max(1, intehead[24])
-    nzwelz = max(1, intehead[27])
-    niconz = max(1, intehead[32])
-    if nwells <= 0:
-        return []
+    wells_by_name: Dict[str, Well3D] = {}
+    for st in steps:
+        intehead = st["ih"]
+        zwel = st["zwel"]
+        iwel = st["iwel"]
+        icon = st["icon"]
 
-    wells: List[Well3D] = []
-    for w in range(nwells):
-        if w * nzwelz >= len(zwel) or (w + 1) * niwelz > len(iwel):
-            break
-        wname = zwel[w * nzwelz].strip()
-        if not wname:
+        nwells = intehead[16]
+        ncwmax = max(1, intehead[17])
+        niwelz = max(1, intehead[24])
+        nzwelz = max(1, intehead[27])
+        niconz = max(1, intehead[32])
+        if nwells <= 0:
             continue
-        iw = iwel[w * niwelz : (w + 1) * niwelz]
-        hi = max(0, min(nx - 1, iw[0] - 1)) if nx > 0 else max(0, iw[0] - 1)
-        hj = max(0, min(ny - 1, iw[1] - 1)) if ny > 0 else max(0, iw[1] - 1)
-        ncomp = max(0, min(ncwmax, iw[4])) if len(iw) > 4 else 0
-        wtype_code = iw[6] if len(iw) > 6 else 1
-        if wtype_code == 1:
-            wtype, fluid = "PROD", "OIL"
-        elif wtype_code == 2:
-            wtype, fluid = "INJE", "OIL"
-        elif wtype_code == 3:
-            wtype, fluid = "INJE", "WATER"
-        elif wtype_code == 4:
-            wtype, fluid = "INJE", "GAS"
-        else:
-            wtype, fluid = "UNKNOWN", "UNKNOWN"
 
-        comps: List[Tuple[int, int, int, str]] = []
-        for c in range(ncomp):
-            base = (w * ncwmax + c) * niconz
-            if base + 6 > len(icon):
+        for w in range(nwells):
+            if w * nzwelz >= len(zwel) or (w + 1) * niwelz > len(iwel):
                 break
-            ci = max(0, min(nx - 1, icon[base + 1] - 1)) if nx > 0 else max(0, icon[base + 1] - 1)
-            cj = max(0, min(ny - 1, icon[base + 2] - 1)) if ny > 0 else max(0, icon[base + 2] - 1)
-            ck = max(0, min(nz - 1, icon[base + 3] - 1)) if nz > 0 else max(0, icon[base + 3] - 1)
-            status = "OPEN" if icon[base + 5] > 0 else "SHUT"
-            comps.append((ci, cj, ck, status))
+            wname = zwel[w * nzwelz].strip()
+            if not wname:
+                continue
+            iw = iwel[w * niwelz : (w + 1) * niwelz]
+            raw_hi = iw[0]
+            raw_hj = iw[1]
+            ncomp = max(0, min(ncwmax, iw[4])) if len(iw) > 4 else 0
+            wtype_code = abs(iw[6]) if len(iw) > 6 else 1
+            if wtype_code == 1:
+                wtype, fluid = "PROD", "OIL"
+            elif wtype_code == 2:
+                wtype, fluid = "INJE", "OIL"
+            elif wtype_code in (3, 5):
+                wtype, fluid = "INJE", "WATER"
+            elif wtype_code == 4:
+                wtype, fluid = "INJE", "GAS"
+            else:
+                wtype, fluid = "UNKNOWN", "UNKNOWN"
 
-        wells.append(Well3D(name=wname, well_type=wtype, fluid=fluid, head_i=hi, head_j=hj, completions=comps))
-    return wells
+            comps: List[Tuple[int, int, int, str]] = []
+            for c in range(ncomp):
+                base = (w * ncwmax + c) * niconz
+                if base + 6 > len(icon):
+                    break
+                if icon[base + 1] <= 0 and icon[base + 2] <= 0 and icon[base + 3] <= 0:
+                    continue
+                ci = max(0, min(nx - 1, icon[base + 1] - 1)) if nx > 0 else max(0, icon[base + 1] - 1)
+                cj = max(0, min(ny - 1, icon[base + 2] - 1)) if ny > 0 else max(0, icon[base + 2] - 1)
+                ck = max(0, min(nz - 1, icon[base + 3] - 1)) if nz > 0 else max(0, icon[base + 3] - 1)
+                status = "OPEN" if icon[base + 5] > 0 else "SHUT"
+                comps.append((ci, cj, ck, status))
+
+            hi = (max(0, min(nx - 1, raw_hi - 1)) if nx > 0 else max(0, raw_hi - 1)) if raw_hi > 0 else (comps[0][0] if comps else 0)
+            hj = (max(0, min(ny - 1, raw_hj - 1)) if ny > 0 else max(0, raw_hj - 1)) if raw_hj > 0 else (comps[0][1] if comps else 0)
+            wells_by_name[wname] = Well3D(name=wname, well_type=wtype, fluid=fluid, head_i=hi, head_j=hj, completions=comps)
+    return list(wells_by_name.values())
 
 
 def _extract_wells_from_deck(deck_path: Path, nx: int, ny: int, nz: int) -> List[Well3D]:
@@ -624,8 +637,9 @@ def _extract_wells_from_deck(deck_path: Path, nx: int, ny: int, nz: int) -> List
             recs, i = _read_table(tokens, i)
             for rec in recs:
                 name = str(rec[0] or "WELL").strip("'\"")
-                ci = max(0, int(float(rec[1])) - 1) if len(rec) > 1 and rec[1] else 0
-                cj = max(0, int(float(rec[2])) - 1) if len(rec) > 2 and rec[2] else 0
+                existing = wells_map.get(name)
+                ci = max(0, int(float(rec[1])) - 1) if len(rec) > 1 and rec[1] else (existing.head_i if existing else 0)
+                cj = max(0, int(float(rec[2])) - 1) if len(rec) > 2 and rec[2] else (existing.head_j if existing else 0)
                 k1 = max(0, int(float(rec[3])) - 1) if len(rec) > 3 and rec[3] else 0
                 k2 = max(0, int(float(rec[4])) - 1) if len(rec) > 4 and rec[4] else k1
                 st = str(rec[5] or "OPEN").upper() if len(rec) > 5 and rec[5] else "OPEN"
