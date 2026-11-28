@@ -13,7 +13,8 @@
 (function (global) {
   const KNOWN_STATIC = new Set([
     "PORO", "PORV", "PERMX", "PERMY", "PERMZ", "DX", "DY", "DZ", "DEPTH",
-    "NTG", "TRANX", "TRANY", "TRANZ", "MULTX", "MULTY", "MULTZ", "FIPNUM", "SATNUM", "PVTNUM", "EQLNUM"
+    "NTG", "TRANX", "TRANY", "TRANZ", "MULTX", "MULTY", "MULTZ",
+    "FIPNUM", "SATNUM", "PVTNUM", "EQLNUM", "ROCKNUM", "ACTNUM"
   ]);
   const KNOWN_DYNAMIC = new Set([
     "PRESSURE", "SWAT", "SOIL", "SGAS", "RS", "RV", "PBUB", "TEMP"
@@ -128,51 +129,61 @@
 
   function computeGeometryFromEgrid(nx, ny, nz, coord, zcorn) {
     const ncells = nx * ny * nz;
-    const centers = new Array(ncells);
-    const sizes = new Array(ncells);
+    const centers = new Float32Array(ncells * 3);
+    const sizes = new Float32Array(ncells * 3);
     const nx2 = 2 * nx, ny2 = 2 * ny, layerStride = nx2 * ny2;
 
-    const pillarXY = (pi, pj, z) => {
+    const pillarX = (pi, pj, z) => {
       const base = 6 * (pi + (nx + 1) * pj);
-      const x1 = coord[base], y1 = coord[base + 1], z1 = coord[base + 2];
-      const x2 = coord[base + 3], y2 = coord[base + 4], z2 = coord[base + 5];
-      if (Math.abs(z2 - z1) < 1e-9) return [x1, y1];
-      const t = (z - z1) / (z2 - z1);
-      return [x1 + t * (x2 - x1), y1 + t * (y2 - y1)];
+      const z1 = coord[base + 2], z2 = coord[base + 5];
+      if (Math.abs(z2 - z1) < 1e-9) return coord[base];
+      return coord[base] + ((z - z1) / (z2 - z1)) * (coord[base + 3] - coord[base]);
+    };
+    const pillarY = (pi, pj, z) => {
+      const base = 6 * (pi + (nx + 1) * pj);
+      const z1 = coord[base + 2], z2 = coord[base + 5];
+      if (Math.abs(z2 - z1) < 1e-9) return coord[base + 1];
+      return coord[base + 1] + ((z - z1) / (z2 - z1)) * (coord[base + 4] - coord[base + 1]);
     };
 
     for (let k = 0; k < nz; k++) {
       const zTopBase = (2 * k) * layerStride;
       const zBotBase = (2 * k + 1) * layerStride;
       for (let j = 0; j < ny; j++) {
+        const row0 = (2 * j) * nx2;
+        const row1 = (2 * j + 1) * nx2;
         for (let i = 0; i < nx; i++) {
           const c = i + nx * (j + ny * k);
+          const i2 = 2 * i;
           const zt = 0.25 * (
-            zcorn[zTopBase + (2 * j) * nx2 + (2 * i)] +
-            zcorn[zTopBase + (2 * j) * nx2 + (2 * i + 1)] +
-            zcorn[zTopBase + (2 * j + 1) * nx2 + (2 * i)] +
-            zcorn[zTopBase + (2 * j + 1) * nx2 + (2 * i + 1)]
+            zcorn[zTopBase + row0 + i2] + zcorn[zTopBase + row0 + i2 + 1] +
+            zcorn[zTopBase + row1 + i2] + zcorn[zTopBase + row1 + i2 + 1]
           );
           const zb = 0.25 * (
-            zcorn[zBotBase + (2 * j) * nx2 + (2 * i)] +
-            zcorn[zBotBase + (2 * j) * nx2 + (2 * i + 1)] +
-            zcorn[zBotBase + (2 * j + 1) * nx2 + (2 * i)] +
-            zcorn[zBotBase + (2 * j + 1) * nx2 + (2 * i + 1)]
+            zcorn[zBotBase + row0 + i2] + zcorn[zBotBase + row0 + i2 + 1] +
+            zcorn[zBotBase + row1 + i2] + zcorn[zBotBase + row1 + i2 + 1]
           );
           const zc = 0.5 * (zt + zb);
           const dz = Math.max(1e-3, Math.abs(zb - zt));
 
-          const [x00, y00] = pillarXY(i, j, zc);
-          const [x10, y10] = pillarXY(i + 1, j, zc);
-          const [x01, y01] = pillarXY(i, j + 1, zc);
-          const [x11, y11] = pillarXY(i + 1, j + 1, zc);
+          const x00 = pillarX(i, j, zc), y00 = pillarY(i, j, zc);
+          const x10 = pillarX(i + 1, j, zc), y10 = pillarY(i + 1, j, zc);
+          const x01 = pillarX(i, j + 1, zc), y01 = pillarY(i, j + 1, zc);
+          const x11 = pillarX(i + 1, j + 1, zc), y11 = pillarY(i + 1, j + 1, zc);
 
-          centers[c] = [0.25 * (x00 + x10 + x01 + x11), 0.25 * (y00 + y10 + y01 + y11), zc];
-          sizes[c] = [
-            Math.max(1e-3, 0.5 * (Math.abs(x10 - x00) + Math.abs(x11 - x01))),
-            Math.max(1e-3, 0.5 * (Math.abs(y01 - y00) + Math.abs(y11 - y10))),
-            dz
-          ];
+          const c3 = c * 3;
+          centers[c3] = 0.25 * (x00 + x10 + x01 + x11);
+          centers[c3 + 1] = 0.25 * (y00 + y10 + y01 + y11);
+          centers[c3 + 2] = zc;
+
+          // True edge lengths (handles rotated UTM / Petrel grids like OLYMPUS cleanly)
+          const dxA = Math.hypot(x10 - x00, y10 - y00);
+          const dxB = Math.hypot(x11 - x01, y11 - y01);
+          const dyA = Math.hypot(x01 - x00, y01 - y00);
+          const dyB = Math.hypot(x11 - x10, y11 - y10);
+          sizes[c3] = Math.max(1e-3, 0.5 * (dxA + dxB));
+          sizes[c3 + 1] = Math.max(1e-3, 0.5 * (dyA + dyB));
+          sizes[c3 + 2] = dz;
         }
       }
     }
@@ -181,29 +192,113 @@
 
   function computeGeometryFallback(nx, ny, nz, staticProps) {
     const ncells = nx * ny * nz;
-    const dx = staticProps.DX || new Array(ncells).fill(50);
-    const dy = staticProps.DY || new Array(ncells).fill(50);
-    const dz = staticProps.DZ || new Array(ncells).fill(10);
+    const dx = staticProps.DX;
+    const dy = staticProps.DY;
+    const dz = staticProps.DZ;
     const depth = staticProps.DEPTH;
-    const xC = [], yC = [];
+    const xC = new Float32Array(nx), yC = new Float32Array(ny);
     let acc = 0;
-    for (let i = 0; i < nx; i++) { const w = dx[i] || 50; xC.push(acc + 0.5 * w); acc += w; }
+    for (let i = 0; i < nx; i++) { const w = (dx && dx[i]) || 50; xC[i] = acc + 0.5 * w; acc += w; }
     acc = 0;
-    for (let j = 0; j < ny; j++) { const w = dy[j * nx] || 50; yC.push(acc + 0.5 * w); acc += w; }
+    for (let j = 0; j < ny; j++) { const w = (dy && dy[j * nx]) || 50; yC[j] = acc + 0.5 * w; acc += w; }
 
-    const centers = new Array(ncells), sizes = new Array(ncells);
+    const centers = new Float32Array(ncells * 3);
+    const sizes = new Float32Array(ncells * 3);
     for (let k = 0; k < nz; k++) {
       for (let j = 0; j < ny; j++) {
         for (let i = 0; i < nx; i++) {
           const c = i + nx * (j + ny * k);
-          const dxi = dx[c] || 50, dyi = dy[c] || 50, dzi = dz[c] || 10;
-          const zc = (depth && depth[c] != null) ? depth[c] : (k + 0.5) * dzi;
-          centers[c] = [xC[i], yC[j], zc];
-          sizes[c] = [dxi, dyi, dzi];
+          const dxi = (dx && dx[c]) || 50;
+          const dyi = (dy && dy[c]) || 50;
+          const dzi = (dz && dz[c]) || 10;
+          const zc = (depth && Number.isFinite(depth[c])) ? depth[c] : (k + 0.5) * dzi;
+          const c3 = c * 3;
+          centers[c3] = xC[i];
+          centers[c3 + 1] = yC[j];
+          centers[c3 + 2] = zc;
+          sizes[c3] = dxi;
+          sizes[c3 + 1] = dyi;
+          sizes[c3 + 2] = dzi;
         }
       }
     }
     return { centers, sizes };
+  }
+
+  /**
+   * Fast streaming parser for ASCII .GRDECL property keywords (PORO, PERMX/Y/Z, NTG, SATNUM, etc.)
+   * with N*value repeat expansion. Skips COORD/ZCORN when binary .EGRID is already loaded.
+   */
+  function parseGrdeclProperties(text, ncells) {
+    const found = {};
+    if (!text || ncells <= 0) return found;
+    const len = text.length;
+    let i = 0;
+
+    const skipWsAndComments = () => {
+      while (i < len) {
+        const ch = text.charCodeAt(i);
+        if (ch <= 32) { i++; continue; }
+        if (ch === 45 && i + 1 < len && text.charCodeAt(i + 1) === 45) { // "--"
+          while (i < len && text.charCodeAt(i) !== 10) i++;
+          continue;
+        }
+        break;
+      }
+    };
+
+    const readToken = () => {
+      skipWsAndComments();
+      if (i >= len) return null;
+      if (text.charCodeAt(i) === 47) { i++; return "/"; }
+      const start = i;
+      while (i < len) {
+        const ch = text.charCodeAt(i);
+        if (ch <= 32 || ch === 47) break;
+        if (ch === 45 && i + 1 < len && text.charCodeAt(i + 1) === 45) break;
+        i++;
+      }
+      return text.slice(start, i);
+    };
+
+    while (i < len) {
+      const tok = readToken();
+      if (!tok) break;
+      const kw = tok.toUpperCase();
+      if (kw === "COORD" || kw === "ZCORN" || kw === "SPECGRID" || kw === "MAPAXES" || kw === "GRIDUNIT") {
+        // Fast-skip to terminating "/"
+        while (i < len) {
+          const t = readToken();
+          if (!t || t === "/") break;
+        }
+        continue;
+      }
+      if (!KNOWN_STATIC.has(kw)) continue;
+
+      const arr = new Float32Array(ncells);
+      let idx = 0;
+      while (i < len) {
+        const vt = readToken();
+        if (!vt || vt === "/") break;
+        const star = vt.indexOf("*");
+        if (star > 0) {
+          const rep = parseInt(vt.slice(0, star), 10);
+          const val = parseFloat(vt.slice(star + 1));
+          if (!Number.isNaN(rep) && !Number.isNaN(val)) {
+            const end = Math.min(ncells, idx + rep);
+            arr.fill(val, idx, end);
+            idx = end;
+          }
+        } else {
+          const val = parseFloat(vt);
+          if (!Number.isNaN(val) && idx < ncells) arr[idx++] = val;
+        }
+      }
+      if (idx === ncells) {
+        found[kw] = arr;
+      }
+    }
+    return found;
   }
 
   function extractWellsFromRestart(recs, nx, ny, nz) {
@@ -342,6 +437,16 @@
         }
       }
     }
+    // Infer well_type when WCONINJE/WCONPROD is in an un-uploaded schedule file
+    for (const w of Object.values(map)) {
+      if (w.well_type === "UNKNOWN") {
+        if (/^(INJ|WI|GI)|[_-]INJ/i.test(w.name) || w.fluid === "WATER" || w.fluid === "GAS") {
+          w.well_type = "INJE";
+        } else if (/^(PROD|OP|GP)|[_-]PROD/i.test(w.name) || w.fluid === "OIL") {
+          w.well_type = "PROD";
+        }
+      }
+    }
     return Object.values(map);
   }
 
@@ -394,11 +499,13 @@
     const textByName = {};
     const decoder = new TextDecoder("utf-8");
 
+    const grdeclBuffers = [];
     for (const item of fileItems) {
       const fname = item.name.split(/[\\/]/).pop();
       const m = fname.match(/(\.[^.]+)$/);
       const ext = m ? m[1].toLowerCase() : "";
       if (/^\.x\d{4}$/.test(ext)) stepRst.push({ name: fname, buffer: item.buffer });
+      else if (ext === ".grdecl") grdeclBuffers.push({ name: fname, buffer: item.buffer });
       else byExt[ext] = { name: fname, buffer: item.buffer };
       if (/\.(data|inc|sch|wel|prt|msg|smry|rsm|csv)$/i.test(fname)) {
         textByName[fname] = decoder.decode(item.buffer);
@@ -479,7 +586,26 @@
     }
 
     const ncells = nx * ny * nz;
-    let centers = [], sizes = [], bounds = { xmin: 0, xmax: 1, ymin: 0, ymax: 1, zmin: 0, zmax: 1 };
+
+    // 3b. Parse ASCII .GRDECL property files (PORO, PERMX/Y/Z, NTG, SATNUM, etc.)
+    if (ncells > 0 && grdeclBuffers.length) {
+      for (const gb of grdeclBuffers) {
+        // Skip huge pure-geometry *_GRID.GRDECL if binary .EGRID/.GRID is already loaded
+        if (gridItem && /grid\.grdecl$/i.test(gb.name) && gb.buffer.byteLength > 5 * 1024 * 1024) continue;
+        const gText = decoder.decode(gb.buffer);
+        const propsFound = parseGrdeclProperties(gText, ncells);
+        for (const [k, arr] of Object.entries(propsFound)) {
+          if (k === "ACTNUM" && !actnum.length) {
+            actnum = Array.from(arr, v => (v > 0 ? 1 : 0));
+          } else if (k !== "ACTNUM" && !staticProps[k]) {
+            staticProps[k] = arr;
+          }
+        }
+      }
+    }
+
+    let centers = new Float32Array(0), sizes = new Float32Array(0);
+    let bounds = { xmin: 0, xmax: 1, ymin: 0, ymax: 1, zmin: 0, zmax: 1 };
     if (ncells > 0) {
       if (!actnum.length) actnum = new Array(ncells).fill(1);
       const geom = (coord && zcorn && zcorn.length === 8 * ncells)
@@ -487,13 +613,45 @@
         : computeGeometryFallback(nx, ny, nz, staticProps);
       centers = geom.centers;
       sizes = geom.sizes;
+
+      // Compute bounds over active cells (fallback to all cells if none active)
       let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity, zmin = Infinity, zmax = -Infinity;
-      for (const c of centers) {
-        if (c[0] < xmin) xmin = c[0]; if (c[0] > xmax) xmax = c[0];
-        if (c[1] < ymin) ymin = c[1]; if (c[1] > ymax) ymax = c[1];
-        if (c[2] < zmin) zmin = c[2]; if (c[2] > zmax) zmax = c[2];
+      for (let c = 0; c < ncells; c++) {
+        if (!actnum[c]) continue;
+        const c3 = c * 3;
+        const cx = centers[c3], cy = centers[c3 + 1], cz = centers[c3 + 2];
+        if (cx < xmin) xmin = cx; if (cx > xmax) xmax = cx;
+        if (cy < ymin) ymin = cy; if (cy > ymax) ymax = cy;
+        if (cz < zmin) zmin = cz; if (cz > zmax) zmax = cz;
+      }
+      if (!Number.isFinite(xmin)) {
+        for (let c = 0; c < ncells; c++) {
+          const c3 = c * 3;
+          const cx = centers[c3], cy = centers[c3 + 1], cz = centers[c3 + 2];
+          if (cx < xmin) xmin = cx; if (cx > xmax) xmax = cx;
+          if (cy < ymin) ymin = cy; if (cy > ymax) ymax = cy;
+          if (cz < zmin) zmin = cz; if (cz > zmax) zmax = cz;
+        }
       }
       bounds = { xmin, xmax, ymin, ymax, zmin, zmax };
+
+      // Synthesize geometric static properties so .EGRID-only uploads render immediately!
+      if (!staticProps.DEPTH) {
+        const dArr = new Float32Array(ncells);
+        for (let c = 0; c < ncells; c++) dArr[c] = centers[c * 3 + 2];
+        staticProps.DEPTH = dArr;
+      }
+      if (!staticProps.DZ) {
+        const dzArr = new Float32Array(ncells);
+        for (let c = 0; c < ncells; c++) dzArr[c] = sizes[c * 3 + 2];
+        staticProps.DZ = dzArr;
+      }
+      if (!staticProps.K_LAYER) {
+        const kArr = new Float32Array(ncells);
+        const layerSize = nx * ny;
+        for (let c = 0; c < ncells; c++) kArr[c] = Math.floor(c / layerSize) + 1;
+        staticProps.K_LAYER = kArr;
+      }
     }
 
     // Wells (binary ZWEL/IWEL/ICON first, fallback to .DATA/.INC WELSPECS/COMPDAT)

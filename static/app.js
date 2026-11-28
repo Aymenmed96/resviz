@@ -138,19 +138,28 @@ async function fetchProperty(caseId, propName, kind, stepIdx) {
     let vals = null, time_days = null, gmin = Infinity, gmax = -Infinity;
     if ((kind === "static" || kind === "auto") && lc.staticProps[propName]) {
       vals = lc.staticProps[propName];
-      for (const v of vals) if (v != null && !Number.isNaN(v)) { if (v < gmin) gmin = v; if (v > gmax) gmax = v; }
+      for (let i = 0; i < vals.length; i++) {
+        const v = vals[i];
+        if (v != null && Number.isFinite(v)) { if (v < gmin) gmin = v; if (v > gmax) gmax = v; }
+      }
     } else if (lc.dynamicSteps.length) {
       const s = lc.dynamicSteps[Math.max(0, Math.min(stepIdx, lc.dynamicSteps.length - 1))];
       vals = s.props[propName] || null;
       time_days = s.time_days;
       for (const st of lc.dynamicSteps) {
         const arr = st.props[propName];
-        if (arr) for (const v of arr) if (v != null && !Number.isNaN(v)) { if (v < gmin) gmin = v; if (v > gmax) gmax = v; }
+        if (arr) for (let i = 0; i < arr.length; i++) {
+          const v = arr[i];
+          if (v != null && Number.isFinite(v)) { if (v < gmin) gmin = v; if (v > gmax) gmax = v; }
+        }
       }
     }
     if (!vals) throw new Error(`Property ${propName} not found`);
     let smin = Infinity, smax = -Infinity, sum = 0, cnt = 0;
-    for (const v of vals) if (v != null && !Number.isNaN(v)) { if (v < smin) smin = v; if (v > smax) smax = v; sum += v; cnt++; }
+    for (let i = 0; i < vals.length; i++) {
+      const v = vals[i];
+      if (v != null && Number.isFinite(v)) { if (v < smin) smin = v; if (v > smax) smax = v; sum += v; cnt++; }
+    }
     if (!cnt) { smin = 0; smax = 1; gmin = 0; gmax = 1; }
     return {
       name: propName, step: stepIdx, time_days,
@@ -290,7 +299,10 @@ async function selectActiveCase(caseId) {
     propSel.appendChild(og);
   }
 
-  const preferred = ["dynamic:SGAS", "dynamic:SWAT", "dynamic:PRESSURE", "static:PERMX", "static:PORO"];
+  const preferred = [
+    "dynamic:SGAS", "dynamic:SWAT", "dynamic:PRESSURE",
+    "static:PORO", "static:PERMX", "static:DEPTH", "static:DZ"
+  ];
   for (const pref of preferred) {
     if (Array.from(propSel.options).some(o => o.value === pref)) {
       propSel.value = pref;
@@ -305,6 +317,7 @@ async function selectActiveCase(caseId) {
   stepSlider.value = String(state.currentStep);
 
   if (c.has_3d) {
+    state.currentProp = null;
     const grid = await fetchGrid(c.case_id);
     state.currentGrid = grid;
     viewer3d.setGrid(grid);
@@ -387,14 +400,15 @@ function updateCellInspector(cellIdx) {
   const i = (cellIdx % g.nx) + 1;
   const j = (Math.floor(cellIdx / g.nx) % g.ny) + 1;
   const k = Math.floor(cellIdx / (g.nx * g.ny)) + 1;
-  const cen = g.centers[cellIdx];
-  const sz = g.sizes[cellIdx];
+  const flat = g.centers && g.centers.length === g.nx * g.ny * g.nz * 3 && typeof g.centers[0] === "number";
+  const cen = flat ? [g.centers[cellIdx * 3], g.centers[cellIdx * 3 + 1], g.centers[cellIdx * 3 + 2]] : g.centers[cellIdx];
+  const sz = flat ? [g.sizes[cellIdx * 3], g.sizes[cellIdx * 3 + 1], g.sizes[cellIdx * 3 + 2]] : g.sizes[cellIdx];
   const val = p.values[cellIdx];
   document.getElementById("cellInspector").innerHTML = `
     Cell (I,J,K): <b>(${i}, ${j}, ${k})</b> [idx=${cellIdx}]<br/>
     Center X,Y,Z: ${cen[0].toFixed(1)}, ${cen[1].toFixed(1)}, ${cen[2].toFixed(1)}<br/>
     Size dX,dY,dZ: ${sz[0].toFixed(1)} × ${sz[1].toFixed(1)} × ${sz[2].toFixed(1)}<br/>
-    <b>${p.name}</b> = <b>${val !== null ? val.toLocaleString() : "N/A"}</b>
+    <b>${p.name}</b> = <b>${val !== null && val !== undefined && Number.isFinite(val) ? val.toLocaleString() : "N/A"}</b>
   `;
 }
 
