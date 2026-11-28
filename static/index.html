@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ResViz — Interactive 3D &amp; 2D Reservoir Simulation Visualizer</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="layout">
+    <!-- LEFT SIDEBAR: Import & Case Manager -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div>
+          <h1>ResViz</h1>
+          <div class="sub">ECLIPSE &amp; INTERSECT 3D/2D Visualizer</div>
+        </div>
+        <button id="btnTheme" class="btn btn-sm" title="Toggle Dark/Light Theme">Theme</button>
+      </div>
+
+      <!-- Import Panel -->
+      <div class="panel">
+        <div class="panel-title">Import Simulation Output</div>
+        <div class="row">
+          <input id="dirPathInput" type="text" placeholder="Folder path (ECLIPSE / INTERSECT)" />
+          <button id="btnLoadDir" class="btn btn-primary btn-sm">Load</button>
+        </div>
+        <div id="dropZone" class="dropzone">
+          <div><b>Drop files here</b> or click to upload</div>
+          <div style="font-size:10.5px;margin-top:3px;">.EGRID, .GRID, .INIT, .UNRST, .SMSPEC, .UNSMRY, .SMRY, .CSV, .PRT</div>
+          <input id="fileUploadInput" type="file" multiple style="display:none" />
+        </div>
+        <div id="importStatus" class="status-toast" style="margin-top:6px;">Ready to import ECLIPSE or INTERSECT results.</div>
+      </div>
+
+      <!-- Loaded Cases -->
+      <div class="panel" style="flex:1;display:flex;flex-direction:column;">
+        <div class="row-between" style="margin-bottom:6px;">
+          <div class="panel-title" style="margin:0;">Loaded Cases (<span id="caseCount">0</span>)</div>
+          <span style="font-size:10.5px;color:var(--muted);">Check = 2D Overlay</span>
+        </div>
+        <div id="caseList" class="case-list"></div>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT -->
+    <div class="main">
+      <header class="topbar">
+        <div class="tabs">
+          <button class="tab-btn active" data-view="view3d">3D Reservoir Model</button>
+          <button class="tab-btn" data-view="view2d">2D Simulation Curves</button>
+          <button class="tab-btn" data-view="viewLogs">Logs &amp; Case Info</button>
+        </div>
+        <div id="activeCaseBanner" class="status-toast">No case selected</div>
+      </header>
+
+      <main class="content">
+        <!-- ==================== TAB 1: 3D VIEWER ==================== -->
+        <section id="view3d" class="view-section active">
+          <div class="grid-3d">
+            <div class="viewport-card">
+              <div class="viewport-toolbar">
+                <div class="row" style="flex-wrap:wrap;">
+                  <select id="propSelect" style="width:170px;"></select>
+                  <select id="cmapSelect" style="width:110px;">
+                    <option value="turbo">Turbo</option>
+                    <option value="viridis">Viridis</option>
+                    <option value="plasma">Plasma</option>
+                    <option value="inferno">Inferno</option>
+                    <option value="jet">Jet</option>
+                    <option value="coolwarm">Cool-Warm</option>
+                  </select>
+                  <select id="renderModeSelect" style="width:130px;">
+                    <option value="3d">3D Perspective</option>
+                    <option value="2d_ij">2D Layer Map (I-J)</option>
+                  </select>
+                  <button id="btnResetCam" class="btn btn-sm">Reset View</button>
+                  <button id="btnTopView" class="btn btn-sm">Top</button>
+                  <button id="btnIsoView" class="btn btn-sm">Iso</button>
+                  <label style="font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:4px;">
+                    <input id="chkWireframe" type="checkbox" checked /> Grid Lines
+                  </label>
+                  <label style="font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:4px;">
+                    <input id="chkShowWells" type="checkbox" checked /> Wells
+                  </label>
+                  <label style="font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:4px;">
+                    <input id="chkGlobalScale" type="checkbox" checked /> Lock Scale
+                  </label>
+                </div>
+                <div class="row">
+                  <button id="btnPlay" class="btn btn-primary btn-sm">Play</button>
+                  <input id="stepSlider" type="range" min="0" max="0" value="0" style="width:160px;accent-color:var(--accent);" />
+                  <span id="stepLabel" style="font-family:Consolas,monospace;font-size:11.5px;min-width:125px;text-align:right;">Step 0 (0.0 d)</span>
+                </div>
+              </div>
+
+              <div class="canvas-wrap">
+                <canvas id="canvas3d"></canvas>
+                <div id="hud3d" class="hud-overlay">Left-drag: Rotate | Shift/Right-drag: Pan | Wheel: Zoom | Click cell: Inspect</div>
+                <div class="colorbar-overlay">
+                  <span id="cbMax">--</span>
+                  <canvas id="colorbarCanvas" width="16" height="220"></canvas>
+                  <span id="cbMid">--</span>
+                  <span id="cbMin">--</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3D Controls & Cell Inspector -->
+            <div class="controls-col">
+              <div class="panel">
+                <div class="panel-title">3D Geometry &amp; Slicing</div>
+                <div class="slider-group">
+                  <label><span>Z Vertical Exaggeration</span><span id="lblZExag">12x</span></label>
+                  <input id="slZExag" type="range" min="1" max="50" value="12" />
+                </div>
+                <div class="slider-group">
+                  <label><span>Layer Explode (K Gap)</span><span id="lblExplode">0%</span></label>
+                  <input id="slExplode" type="range" min="0" max="150" value="0" />
+                </div>
+                <div class="slider-group">
+                  <label><span>Max I Slice</span><span id="lblIMax">--</span></label>
+                  <input id="slIMax" type="range" min="1" max="10" value="10" />
+                </div>
+                <div class="slider-group">
+                  <label><span>Max J Slice</span><span id="lblJMax">--</span></label>
+                  <input id="slJMax" type="range" min="1" max="10" value="10" />
+                </div>
+                <div class="slider-group">
+                  <label><span>K Layer Filter (0 = All)</span><span id="lblKFilter">All</span></label>
+                  <input id="slKFilter" type="range" min="0" max="3" value="0" />
+                </div>
+                <div class="slider-group">
+                  <label><span>Min Value Cutoff</span><span id="lblCutMin">0%</span></label>
+                  <input id="slCutMin" type="range" min="0" max="95" value="0" />
+                </div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-title">3D Wells &amp; Perforations</div>
+                <div id="wellList3d" class="cell-inspector">No 3D wells loaded.</div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-title">Property Statistics</div>
+                <div id="propStats" class="cell-inspector">Select a 3D case to view statistics.</div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-title">Selected Cell Inspector</div>
+                <div id="cellInspector" class="cell-inspector">Click any grid block in the 3D view or 2D layer map to inspect coordinates &amp; value.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 2: 2D CURVES STUDIO ==================== -->
+        <section id="view2d" class="view-section">
+          <div class="row-between" style="flex-wrap:wrap;gap:8px;">
+            <div class="row" style="flex-wrap:wrap;">
+              <button class="btn btn-sm btn-primary preset-btn" data-preset="overview">Overview (4-Panel)</button>
+              <button class="btn btn-sm preset-btn" data-preset="pressures">Pressures (BHP &amp; FPR)</button>
+              <button class="btn btn-sm preset-btn" data-preset="rates">Rates (Oil / Gas / Water)</button>
+              <button class="btn btn-sm preset-btn" data-preset="ratios">GOR &amp; Water Cut</button>
+              <button class="btn btn-sm preset-btn" data-preset="cumulatives">Cumulatives</button>
+              <button class="btn btn-sm preset-btn" data-preset="custom">Custom Selection</button>
+            </div>
+            <div class="row">
+              <select id="xUnitSelect" style="width:95px;">
+                <option value="years">X: Years</option>
+                <option value="days">X: Days</option>
+              </select>
+              <label style="font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:4px;">
+                <input id="chkLogY" type="checkbox" /> Log Y
+              </label>
+              <button id="btnExportCsv" class="btn btn-sm">Export CSV</button>
+              <button id="btnExportSvg" class="btn btn-sm">Export SVG</button>
+            </div>
+          </div>
+
+          <div id="chartReadout" class="readout-bar">Hover any 2D curve to inspect exact values across all overlaid cases.</div>
+
+          <div class="grid-2d">
+            <div class="panel" style="display:flex;flex-direction:column;">
+              <div class="panel-title">Summary Vectors</div>
+              <input id="vecSearch" type="text" placeholder="Filter (e.g. WBHP, WOPR, FPR)..." />
+              <div id="vectorList" class="vector-list"></div>
+            </div>
+            <div id="chartsContainer" class="charts-grid"></div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 3: LOGS & INFO ==================== -->
+        <section id="viewLogs" class="view-section">
+          <div class="row-between">
+            <div class="row">
+              <select id="logFileSelect" style="width:260px;"></select>
+              <span id="logCaseSummary" class="status-toast"></span>
+            </div>
+          </div>
+          <pre id="logViewer" class="log-viewer">Select a case with .PRT or .MSG logs to inspect run reports.</pre>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script src="/static/viewer3d.js"></script>
+  <script src="/static/charts2d.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

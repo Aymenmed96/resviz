@@ -1,0 +1,4 @@
+MESSAGE LOG FOR SPE1CASE1 (SPE1 Case 1 (Odeh 1981) - 3D Black-Oil Gas Injection (Constant Pb))
+INFO     : Loaded SPE1CASE1.DATA with 5 external INCLUDE file(s).
+INFO     : Completed 40 scheduled report step(s) in 25.074 s.
+SUMMARY  : 0 ERROR(S), 0 WARNING(S)

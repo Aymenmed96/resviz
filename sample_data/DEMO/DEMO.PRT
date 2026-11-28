@@ -1,0 +1,53 @@
+============================================================================================
+  ECLIPSE-COMPATIBLE RESERVOIR SIMULATOR PROTOTYPE - RUN REPORT (.PRT)
+============================================================================================
+  Case Name       : DEMO
+  Title           : 3D Five-Spot Waterflood Demo (ECLIPSE-Compatible Prototype)
+  Master Deck     : E:\REA_project\eclipse_simulator\cases\DEMO_WATERFLOOD\DEMO.DATA
+  Unit System     : METRIC
+  Phases          : OIL, WATER
+  Start Date      : 2025-01-01
+  Grid Dimensions : 10 x 10 x 3 = 300 cells (300 active)
+  Elapsed Time    : 3.229 s
+
+--- RESOLVED EXTERNAL INCLUDE FILES ---
+  * E:\REA_project\eclipse_simulator\cases\DEMO_WATERFLOOD\GRID.GRDECL
+  * E:\REA_project\eclipse_simulator\cases\DEMO_WATERFLOOD\PROPS.INC
+  * E:\REA_project\eclipse_simulator\cases\DEMO_WATERFLOOD\SOLUTION.INC
+  * E:\REA_project\eclipse_simulator\cases\DEMO_WATERFLOOD\SUMMARY.INC
+  * E:\REA_project\eclipse_simulator\cases\DEMO_WATERFLOOD\SCHEDULE.INC
+
+--- REPORT STEP SUMMARY (2-PHASE OIL-WATER) ---
+STEP   TIME(d)       FPR       FOPR       FWPR       FWIR     FWCT  ITERS     MB_ERR
+----------------------------------------------------------------------------------------
+   0       0.0    251.53       0.00       0.00       0.00   0.0000      0   0.00e+00
+   1      30.0    249.46     370.77       0.07     407.44   0.0002    806   1.74e-05
+   2      60.0    248.42     412.84       0.08     468.48   0.0002    338   1.73e-05
+   3      90.0    247.54     412.99       0.08     470.83   0.0002    315   1.71e-05
+   4     120.0    246.98     412.28       0.08     473.93   0.0002    174   1.69e-05
+   5     150.0    246.50     413.10       0.08     475.78   0.0002    177   1.67e-05
+   6     180.0    245.98     413.03       0.08     475.48   0.0002    185   1.65e-05
+   7     212.0    247.01     424.21       0.08     504.66   0.0002    183   1.72e-05
+   8     273.0    249.45     435.00       0.07     519.79   0.0002    357   1.85e-05
+   9     334.0    251.61     437.12       0.05     520.46   0.0001    307   2.03e-05
+  10     396.0    253.70     436.71       0.03     519.15   0.0001    299   2.72e-05
+
+--- FINAL STEP WELL SUMMARY ---
+WELL             WOPR      WWPR        WGPR        WGIR     WGOR       WBHP
+---------------------------------------------------------------------------
+INJ1             0.00      0.00        0.00        0.00    0.000     269.36
+PROD1          436.71      0.03        0.00        0.00    0.000     229.88
+
+--- VERIFIED CHUNK-MERGED OUTPUT ARTIFACTS (SHA-1) ---
+  DEMO.EGRID                         SHA1=9B65078A34CB089B0560D94E3438896257C3E129
+  DEMO.GRID                          SHA1=9B65078A34CB089B0560D94E3438896257C3E129
+  DEMO.INIT                          SHA1=6E17A816E8235A0AAD74118AC928F0AF6C5C9539
+  DEMO.RST                           SHA1=258C322E095C25D5CADD4FA59A280D0E0BB1A397
+  DEMO.SMRY                          SHA1=5C74E6D8B7805BCE452302771C517F38ECE2E070
+  DEMO.SMSPEC                        SHA1=421DC2D0DA6DEBEAF3A902B3CB17D4A3EE827099
+  DEMO.UNRST                         SHA1=6DA044CE006560FFAF4D31E18C2101F44C1078E0
+  DEMO.UNSMRY                        SHA1=CEEA1D59AB1CBCA9F141EDC65B5E5B03CB0B4175
+
+ERRORS   : 0
+WARNINGS : 0
+============================================================================================

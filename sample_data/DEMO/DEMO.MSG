@@ -1,0 +1,4 @@
+MESSAGE LOG FOR DEMO (3D Five-Spot Waterflood Demo (ECLIPSE-Compatible Prototype))
+INFO     : Loaded DEMO.DATA with 5 external INCLUDE file(s).
+INFO     : Completed 10 scheduled report step(s) in 3.229 s.
+SUMMARY  : 0 ERROR(S), 0 WARNING(S)
