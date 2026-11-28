@@ -1,0 +1,52 @@
+-- =============================================================================
+-- First SPE Comparative Solution Project (Odeh 1981, SPE-9723) - CASE 1
+-- Non-increasing bubble point (DRSDT = 0.0)
+-- =============================================================================
+RUNSPEC
+
+TITLE
+  SPE1 Case 1 (Odeh 1981) - 3D Black-Oil Gas Injection (Constant Pb)
+
+DIMENS
+  10  10  3  /
+
+OIL
+WATER
+GAS
+DISGAS
+FIELD
+
+START
+  1 'JAN' 2015 /
+
+WELLDIMS
+  2  1  1  2  /
+
+UNIFOUT
+
+GRID
+INIT
+INCLUDE
+  'SPE1_GRID.GRDECL' /
+
+PROPS
+INCLUDE
+  'SPE1_PROPS.INC' /
+
+SOLUTION
+INCLUDE
+  'SPE1_SOLUTION.INC' /
+
+SUMMARY
+INCLUDE
+  'SPE1_SUMMARY.INC' /
+
+SCHEDULE
+-- SPE1 Case 1: constant/non-increasing bubble point (no redissolution above Pb0)
+DRSDT
+  0.0 /
+
+INCLUDE
+  'SPE1_SCHEDULE.INC' /
+
+END

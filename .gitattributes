@@ -1,0 +1,7 @@
+*.UNRST filter=lfs diff=lfs merge=lfs -text
+*.UNSMRY filter=lfs diff=lfs merge=lfs -text
+*.SMSPEC filter=lfs diff=lfs merge=lfs -text
+*.RSSPEC filter=lfs diff=lfs merge=lfs -text
+*.INSPEC filter=lfs diff=lfs merge=lfs -text
+*.GRID filter=lfs diff=lfs merge=lfs -text
+*.RST filter=lfs diff=lfs merge=lfs -text
