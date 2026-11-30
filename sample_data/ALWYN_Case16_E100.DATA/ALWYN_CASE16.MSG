@@ -1,0 +1,434 @@
+<eclipse>
+<message source="eclrun" date="" time="0">
+Executing ECLIPSE on pc system with x86_64 architecture named STEE-MGP-004
+</message>
+<message source="eclrun" date="" time="0">
+Process ID is 15200
+</message>
+<message source="eclrun" date="" time="0">
+Starting HDF conversion ...
+</message>
+<message source="eclrun" date="" time="0">
+HDF conversion completed successfully.
+</message>
+<message date="1/1/2018" time="0.00000000000000">
+ CHECKING FOR LICENSES                                                   
+</message>
+<message date="1/1/2018" time="0.00000000000000">
+ THE MEMORY REQUIRED TO PROCESS THE GRID SECTION IS                      
+      14963 KBYTES                                                       
+</message>
+<message date="1/1/2018" time="0.00000000000000">
+ NEITHER OLDTRAN,OLDTRANR NOR NEWTRAN SPECIFIED                          
+ TRANSMISSIBILITIES TO BE CALCULATED                                     
+ USING  NEWTRAN                                                          
+</message>
+<comment date="1/1/2018" time="0.00000000000000">
+ MODEL CONTAINS PINCHOUTS WHERE THE CALCULATED CONNECTED AREA IS         
+ SIGNIFICANTLY AFFECTED BY THE ANGLE OF THE COLUMNS.                     
+ OPTIONS(286)=1 MAY IMPROVE THE TRANSMISSIBILITY CALCULATIONS.           
+</comment>
+<message date="1/1/2018" time="0.00000000000000">
+      149 PINCH-OUT CONNECTIONS GENERATED                                
+</message>
+<message date="1/1/2018" time="0.00000000000000">
+ PRE-PROCESSING HAS FOUND 134 NON-NEIGHBOUR CONNECTIONS                  
+ WHICH EITHER JOIN ADJACENT CELLS OR CAN BE TREATED AS A                 
+ NORMAL CONNECTION. THE TRANSMISSIBILITY HAS BEEN ADDED TO               
+ THE APPROPRIATE CELL TRANSMISSIBILITY AND THE                           
+ NON-NEIGHBOUR CONNECTION REMOVED FROM THE SIMULATION                    
+</message>
+<message date="1/1/2018" time="0.00000000000000">
+ A FULL LISTING OF THESE NNCS CAN BE OBTAINED BY SETTING                 
+ THE ALLNNC MNEMONIC IN RPTGRID. THE OUTPUT HAS THE                      
+ TITLE MNEMONIC DEL-NNC                                                  
+</message>
+<message date="1/1/2018" time="0.00000000000000">
+      640 NON-NEIGHBOUR CONNECTIONS HAVE BEEN IGNORED                    
+ AS THEIR TRANSMISSIBILITY IS LESS THAN 0.100000E-05                     
+       15 OF THESE ARE Z-PINCHOUTS.                                      
+</message>
+<warning date="1/1/2018" time="0.00000000000000">
+ A TOTAL OF 221 CELLS HAVE BECOME INACTIVE BECAUSE                       
+ THEY HAD A PORE VOLUME LESS THAN THAT SUPPLIED VIA THE                  
+ MINPV OR MINPVV KEYWORDS IN THE GRID SECTION.                           
+</warning>
+<warning date="1/1/2018" time="0.00000000000000">
+ THE TOTAL PORE VOLUME HAS BEEN REDUCED BY  3.018E-02 PERCENT            
+ BECAUSE CELLS BELOW THE THRESHOLD PORE VOLUME HAVE BEEN                 
+ REMOVED FROM THE MODEL BY MINPV OR MINPVV                               
+</warning>
+<message date="1/1/2018" time="0.00000000000000">
+ 712 NON-NEIGHBOUR CONNECTIONS PRESENT                                   
+</message>
+<warning date="1/1/2018" time="0.00000000000000">
+ THE GRID IS HORIZONTALLY INCONSISTENT OR VERY HIGHLY SKEWED.            
+</warning>
+<message date="1/1/2018" time="0.00000000000000">
+ NUMBER OF ACTIVE CELLS IS 12098                                         
+</message>
+<warning date="1/1/2018" time="0.00000000000000">
+ NSTACK =    150   WHICH EXCEEDS THE                                     
+ LARGEST VALUE OF LITMAX IN THE DECK,  WHICH IS     25  .                
+ THE EXCESS MEMORY REQUESTED BY NSTACK WILL NOT BE USED                  
+ AND WILL REDUCE PERFORMANCE AND MAY CAUSE MEMORY OVERFLOW.              
+ NSTACK WILL BE REDUCED                                                  
+ TO THE LARGEST LITMAX VALUE IN THE DECK.                                
+ SET OPTIONS(256)=1 TO STOP THIS FROM HAPPENING.                         
+</warning>
+<message date="1/1/2018" time="0.00000000000000">
+ THE MEMORY REQUIRED TO PROCESS THE SOLUTION SECTION IS                  
+      31526 KBYTES                                                       
+</message>
+<message date="1/1/2018" time="0.00000000000000">
+    62364 CHARACTER VARIABLES USED                                       
+</message>
+<warning date="1/1/2018" time="0.00000000000000">
+ KEYWORD EHYSTR IS NOT SPECIFIED IN                                      
+ RUN WITH HYSTERESIS. CURVATURE PARAMETER IS                             
+ DEFAULTED TO    0.10000 AND RELATIVE PERMEABILITY                       
+ HYSTERESIS FLAG IS DEFAULTED TO    0                                    
+</warning>
+<warning date="1/1/2018" time="0.00000000000000">
+ THE MAXIMUM PRESSURE ENTERED IN THE PVT TABLES                          
+ FOR THE OIL PHASE IS    500.000. THIS IS GREATER THAN                   
+ THE MAXIMUM PRESSURE FOR THE GAS PHASE,    270.000                      
+ AND MAY LEAD TO PVT TABLE EXTRAPOLATION                                 
+</warning>
+<message date="1/1/2018" time="0.00000000000000">
+ OPENING WELL N2       AT TIME      0.00   DAYS                          
+ CONTROLLED BY OIL RATE                                                  
+</message>
+<message date="1/1/2018" time="0.00000000000000">
+ OPENING WELL N3       AT TIME      0.00   DAYS                          
+ CONTROLLED BY OIL RATE                                                  
+</message>
+<message date="1/1/2018" time="0.00000000000000">
+ OPENING WELL A4       AT TIME      0.00   DAYS                          
+ CONTROLLED BY OIL RATE                                                  
+</message>
+<warning date="1/1/2018" time="0.00000000000000">
+ THE BOTTOM HOLE PRESSURE LIMIT FOR WELL A2                              
+ HAS BEEN DEFAULTED. THE DEFAULT VALUE IS    6891.   BARSA               
+</warning>
+<message date="1/1/2018" time="0.00000000000000">
+ DRSDT OR DRSDTR KEYWORDS HAVE NOT BEEN                                  
+ ENTERED, SO THE MAXIMUM GAS RE-SOLUTION                                 
+ RATE IS DEFAULTED TO INFINITY.                                          
+</message>
+<message date="1/1/2018" time="0.00000000000000">
+ RESTART FILE WRITTEN   REPORT     0                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+<message date="1/1/2018" time="0.00000000000000">
+ **********************************************                          
+ * WELL N2       HAS CHANGED TO GROUP CONTROL *                          
+ * FROM TIME      0.00   DAYS  .              *                          
+ **********************************************                          
+</message>
+<message date="1/1/2018" time="0.00000000000000">
+ **********************************************                          
+ * WELL N3       HAS CHANGED TO GROUP CONTROL *                          
+ * FROM TIME      0.00   DAYS  .              *                          
+ **********************************************                          
+</message>
+<message date="1/1/2018" time="0.00000000000000">
+ **********************************************                          
+ * WELL A4       HAS CHANGED TO GROUP CONTROL *                          
+ * FROM TIME      0.00   DAYS  .              *                          
+ **********************************************                          
+</message>
+<message date="1/3/2018" time="59.00000000000000">
+ RESTART FILE WRITTEN   REPORT     1                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+<warning date="1/3/2018" time="59.00000000000000">
+ WELL P7       CONNECTS WITH A DEAD BLOCK                                
+ (  14   2   8). THIS CONNECTION WILL BE IGNORED.                        
+</warning>
+<message date="1/3/2018" time="59.00000000000000">
+ OPENING WELL A5       AT TIME     59.00   DAYS                          
+ CONTROLLED BY OIL RATE                                                  
+</message>
+<message date="1/3/2018" time="59.00000000000000">
+ OPENING WELL A6       AT TIME     59.00   DAYS                          
+ CONTROLLED BY OIL RATE                                                  
+</message>
+<message date="1/3/2018" time="59.00000000000000">
+ OPENING WELL A7       AT TIME     59.00   DAYS                          
+ CONTROLLED BY OIL RATE                                                  
+</message>
+<message date="1/3/2018" time="59.00000000000000">
+ OPENING WELL P7       AT TIME     59.00   DAYS                          
+ CONTROLLED BY OIL RATE                                                  
+</message>
+<problem date="1/3/2018" time="59.00000000000000">
+ NON-LINEAR EQUATION CONVERGENCE FAILURE (MAXF)                          
+ ITERATION LIMIT REACHED - TIME STEP CHOPPED FROM  34.50 DAYS            
+</problem>
+<message date="1/1/2021" time="1096.00000000000000">
+ RESTART FILE WRITTEN   REPORT     2                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+<warning date="1/1/2021" time="1096.00000000000000">
+ WELL INJ2     CONNECTS WITH A DEAD BLOCK                                
+ (   5  15   8). THIS CONNECTION WILL BE IGNORED.                        
+</warning>
+<message date="1/1/2021" time="1096.00000000000000">
+ OPENING WELL A2       AT TIME   1096.00   DAYS                          
+ CONTROLLED BY WATER RATE                                                
+</message>
+<message date="1/1/2021" time="1096.00000000000000">
+ OPENING WELL INJ1     AT TIME   1096.00   DAYS                          
+ CONTROLLED BY WATER RATE                                                
+</message>
+<message date="1/1/2021" time="1096.00000000000000">
+ OPENING WELL INJ2     AT TIME   1096.00   DAYS                          
+ CONTROLLED BY WATER RATE                                                
+</message>
+<problem date="1/1/2021" time="1096.00000000000000">
+ SOLUTION  IN WELL INJ2     NOT CONVERGED AFTER   8 ITERATIONS           
+ RESIDUAL ERROR IN FLOW FOR                                              
+     OIL       0.00000E+00                                               
+     WATER     5.13734E+02                                               
+     GAS       0.00000E+00                                               
+ TRY INCREASING  MXWSIT  IN TUNING RECORD 3                              
+ OR CHANGING OTHER CONVERGENCE FACTORS,                                  
+ LIKE MB TOLERANCES OR TIMESTEP SIZES.                                   
+ EXTREME VALUES MAY BE DISPLAYED WITH ***                                
+</problem>
+<warning date="1/1/2021" time="1096.00000000000000">
+ LINEAR EQUATION CONVERGENCE PROBLEMS WERE EXPERIENCED THIS              
+ TIME-STEP. IN SOME CASES INCREASING LITMAX                              
+ (TUNING KEYWORD) AND/OR NSTACK MAY HELP.                                
+</warning>
+<problem date="1/1/2021" time="1096.00000000000000">
+ NON-LINEAR EQUATION CONVERGENCE FAILURE (MAXS)                          
+ ITERATION LIMIT REACHED - TIME STEP CHOPPED FROM 120.00 DAYS            
+</problem>
+<message date="1/1/2021" time="1096.00000000000000">
+ **********************************                                      
+ * GROUP G2       CANNOT MEET ITS *                                      
+ * WATER  INJECTION  TARGET       *                                      
+ * AFTER TIME   1096.00   DAYS  . *                                      
+ **********************************                                      
+</message>
+<message date="1/1/2022" time="1461.00000000000000">
+ RESTART FILE WRITTEN   REPORT     3                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+<message date="1/1/2023" time="1826.00000000000000">
+ RESTART FILE WRITTEN   REPORT     4                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+<message date="1/1/2024" time="2191.00000000000000">
+ RESTART FILE WRITTEN   REPORT     5                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+<message date="31/12/2024" time="2556.00000000000000">
+ RESTART FILE WRITTEN   REPORT     6                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+<message date="30/4/2025" time="2676.00000000000000">
+ ******************************************                              
+ * WELL INJ1     HAS CHANGED TO           *                              
+ * CONTROL BY BOTTOM HOLE PRESSURE        *                              
+ * FROM TIME   2676.00   DAYS  .          *                              
+ ******************************************                              
+</message>
+<message date="31/12/2025" time="2921.00000000000000">
+ RESTART FILE WRITTEN   REPORT     7                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+<warning date="31/12/2025" time="2921.00000000000000">
+ LINEAR EQUATION CONVERGENCE PROBLEMS WERE EXPERIENCED THIS              
+ TIME-STEP. IN SOME CASES INCREASING LITMAX                              
+ (TUNING KEYWORD) AND/OR NSTACK MAY HELP.                                
+</warning>
+<warning date="30/4/2026" time="3041.00000000000000">
+ LINEAR EQUATION CONVERGENCE PROBLEMS WERE EXPERIENCED THIS              
+ TIME-STEP. IN SOME CASES INCREASING LITMAX                              
+ (TUNING KEYWORD) AND/OR NSTACK MAY HELP.                                
+</warning>
+<message date="31/12/2026" time="3286.00000000000000">
+ RESTART FILE WRITTEN   REPORT     8                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+<warning date="31/12/2026" time="3286.00000000000000">
+ LINEAR EQUATION CONVERGENCE PROBLEMS WERE EXPERIENCED THIS              
+ TIME-STEP. IN SOME CASES INCREASING LITMAX                              
+ (TUNING KEYWORD) AND/OR NSTACK MAY HELP.                                
+</warning>
+<warning date="30/4/2027" time="3406.00000000000000">
+ LINEAR EQUATION CONVERGENCE PROBLEMS WERE EXPERIENCED THIS              
+ TIME-STEP. IN SOME CASES INCREASING LITMAX                              
+ (TUNING KEYWORD) AND/OR NSTACK MAY HELP.                                
+</warning>
+<message date="31/12/2027" time="3651.00000000000000">
+ RESTART FILE WRITTEN   REPORT     9                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+<warning date="31/12/2027" time="3651.00000000000000">
+ LINEAR CONVERGENCE FAILURE ON LAST NUPCOL ITERATION.                    
+ GROUP TARGETS AND LIMITS MAY NOT BE ACCURATELY HONORED.                 
+ YOU MAY NEED TO INCREASE THE CURRENT VALUE OF    3                      
+ USING THE NUPCOL KEYWORD.                                               
+</warning>
+<warning date="31/12/2027" time="3651.00000000000000">
+ LINEAR EQUATION CONVERGENCE PROBLEMS WERE EXPERIENCED THIS              
+ TIME-STEP. IN SOME CASES INCREASING LITMAX                              
+ (TUNING KEYWORD) AND/OR NSTACK MAY HELP.                                
+</warning>
+<warning date="29/4/2028" time="3771.00000000000000">
+ LINEAR CONVERGENCE FAILURE ON LAST NUPCOL ITERATION.                    
+ GROUP TARGETS AND LIMITS MAY NOT BE ACCURATELY HONORED.                 
+ YOU MAY NEED TO INCREASE THE CURRENT VALUE OF    3                      
+ USING THE NUPCOL KEYWORD.                                               
+</warning>
+<warning date="29/4/2028" time="3771.00000000000000">
+ LINEAR EQUATION CONVERGENCE PROBLEMS WERE EXPERIENCED THIS              
+ TIME-STEP. IN SOME CASES INCREASING LITMAX                              
+ (TUNING KEYWORD) AND/OR NSTACK MAY HELP.                                
+</warning>
+<message date="30/12/2028" time="4016.00000000000000">
+ RESTART FILE WRITTEN   REPORT    10                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+<warning date="30/12/2028" time="4016.00000000000000">
+ LINEAR EQUATION CONVERGENCE PROBLEMS WERE EXPERIENCED THIS              
+ TIME-STEP. IN SOME CASES INCREASING LITMAX                              
+ (TUNING KEYWORD) AND/OR NSTACK MAY HELP.                                
+</warning>
+<warning date="29/4/2029" time="4136.00000000000000">
+ LINEAR CONVERGENCE FAILURE ON LAST NUPCOL ITERATION.                    
+ GROUP TARGETS AND LIMITS MAY NOT BE ACCURATELY HONORED.                 
+ YOU MAY NEED TO INCREASE THE CURRENT VALUE OF    3                      
+ USING THE NUPCOL KEYWORD.                                               
+</warning>
+<warning date="29/4/2029" time="4136.00000000000000">
+ LINEAR EQUATION CONVERGENCE PROBLEMS WERE EXPERIENCED THIS              
+ TIME-STEP. IN SOME CASES INCREASING LITMAX                              
+ (TUNING KEYWORD) AND/OR NSTACK MAY HELP.                                
+</warning>
+<message date="30/12/2029" time="4381.00000000000000">
+ RESTART FILE WRITTEN   REPORT    11                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+<warning date="29/4/2030" time="4501.00000000000000">
+ LINEAR CONVERGENCE FAILURE ON LAST NUPCOL ITERATION.                    
+ GROUP TARGETS AND LIMITS MAY NOT BE ACCURATELY HONORED.                 
+ YOU MAY NEED TO INCREASE THE CURRENT VALUE OF    3                      
+ USING THE NUPCOL KEYWORD.                                               
+</warning>
+<warning date="29/4/2030" time="4501.00000000000000">
+ LINEAR EQUATION CONVERGENCE PROBLEMS WERE EXPERIENCED THIS              
+ TIME-STEP. IN SOME CASES INCREASING LITMAX                              
+ (TUNING KEYWORD) AND/OR NSTACK MAY HELP.                                
+</warning>
+<message date="30/12/2030" time="4746.00000000000000">
+ RESTART FILE WRITTEN   REPORT    12                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+<message date="30/12/2031" time="5111.00000000000000">
+ RESTART FILE WRITTEN   REPORT    13                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+<message date="30/12/2031" time="5111.00000000000000">
+ ******************************************                              
+ * WELL A4       HAS CHANGED TO           *                              
+ * CONTROL BY LIQUID RATE                 *                              
+ * FROM TIME   5111.00   DAYS  .          *                              
+ ******************************************                              
+</message>
+<message date="27/10/2032" time="5413.50000000000000">
+ ******************************************                              
+ * WELL N2       HAS CHANGED TO           *                              
+ * CONTROL BY LIQUID RATE                 *                              
+ * FROM TIME   5413.50   DAYS  .          *                              
+ ******************************************                              
+</message>
+<message date="27/10/2032" time="5413.50000000000000">
+ ******************************************                              
+ * WELL INJ1     HAS CHANGED TO           *                              
+ * CONTROL BY WATER RATE                  *                              
+ * FROM TIME   5413.50   DAYS  .          *                              
+ ******************************************                              
+</message>
+<message date="29/12/2032" time="5476.00000000000000">
+ RESTART FILE WRITTEN   REPORT    14                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+<warning date="29/12/2032" time="5476.00000000000000">
+ LINEAR EQUATION CONVERGENCE PROBLEMS WERE EXPERIENCED THIS              
+ TIME-STEP. IN SOME CASES INCREASING LITMAX                              
+ (TUNING KEYWORD) AND/OR NSTACK MAY HELP.                                
+</warning>
+<message date="29/12/2032" time="5476.00000000000000">
+ ******************************************                              
+ * WELL N3       HAS CHANGED TO           *                              
+ * CONTROL BY BOTTOM HOLE PRESSURE        *                              
+ * FROM TIME   5476.00   DAYS  .          *                              
+ ******************************************                              
+</message>
+<message date="29/12/2032" time="5476.00000000000000">
+ ******************************************                              
+ * WELL P7       HAS CHANGED TO           *                              
+ * CONTROL BY BOTTOM HOLE PRESSURE        *                              
+ * FROM TIME   5476.00   DAYS  .          *                              
+ ******************************************                              
+</message>
+<message date="29/12/2032" time="5476.00000000000000">
+ ******************************************                              
+ * WELL A5       HAS CHANGED TO           *                              
+ * CONTROL BY BOTTOM HOLE PRESSURE        *                              
+ * FROM TIME   5476.00   DAYS  .          *                              
+ ******************************************                              
+</message>
+<message date="29/12/2032" time="5476.00000000000000">
+ ******************************************                              
+ * WELL A6       HAS CHANGED TO           *                              
+ * CONTROL BY BOTTOM HOLE PRESSURE        *                              
+ * FROM TIME   5476.00   DAYS  .          *                              
+ ******************************************                              
+</message>
+<message date="29/12/2032" time="5476.00000000000000">
+ ******************************************                              
+ * WELL A7       HAS CHANGED TO           *                              
+ * CONTROL BY BOTTOM HOLE PRESSURE        *                              
+ * FROM TIME   5476.00   DAYS  .          *                              
+ ******************************************                              
+</message>
+<message date="29/12/2032" time="5476.00000000000000">
+ **********************************                                      
+ * GROUP G1       CANNOT MEET ITS *                                      
+ *  OIL   PRODUCTION TARGET       *                                      
+ * AFTER TIME   5476.00   DAYS  . *                                      
+ **********************************                                      
+</message>
+<message date="29/12/2033" time="5841.00000000000000">
+ RESTART FILE WRITTEN   REPORT    15                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+<message date="28/4/2034" time="5961.00000000000000">
+ ****************************************************************        
+ * WELL A6       IS  SHUT   AT TIME    6081.00   DAYS   BECAUSE *        
+ * IT HAS AN OIL RATE   9.5099E+01  SM3/DAY                     *        
+ * BELOW THE MINIMUM ECONOMIC VALUE   1.0000E+02  SM3/DAY       *        
+ ****************************************************************        
+</message>
+<message date="27/10/2034" time="6143.50000000000000">
+ ****************************************************************        
+ * WELL N2       IS  SHUT   AT TIME    6206.00   DAYS   BECAUSE *        
+ * IT HAS AN OIL RATE   9.7865E+01  SM3/DAY                     *        
+ * BELOW THE MINIMUM ECONOMIC VALUE   1.0000E+02  SM3/DAY       *        
+ ****************************************************************        
+</message>
+<message date="29/12/2034" time="6206.00000000000000">
+ RESTART FILE WRITTEN   REPORT    16                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+<message date="1/1/2035" time="6209.00000000000000">
+ RESTART FILE WRITTEN   REPORT    17                                     
+ RESTART INCLUDES FLUIDS IN PLACE                                        
+</message>
+</eclipse>

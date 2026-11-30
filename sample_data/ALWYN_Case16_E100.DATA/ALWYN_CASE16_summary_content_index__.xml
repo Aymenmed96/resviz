@@ -1,0 +1,423 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<summaryContentIndex xmlns="http://www.slb.com/Ecl/EclIO/SummaryContentIndex">
+
+  <!--Do not modify this file.  This contains cache data used to speed up loading/reading of summary data.  Any modification may result in inconsistencies between the original data and the cache, and consequently erroneous loading or even a program crash.  This file may be deleted, in which case it may be re-generated the next time the summary data is loaded-->
+
+  <version xmlns="">1</version>
+
+  <numVectors xmlns="">352</numVectors>
+
+  <files xmlns="">
+    <file xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <fileStamp xmlns="">
+        <year xmlns="">2022</year>
+        <month xmlns="">1</month>
+        <day xmlns="">14</day>
+        <hour xmlns="">10</hour>
+        <minute xmlns="">35</minute>
+        <second xmlns="">54</second>
+        <length xmlns="">127548</length>
+      </fileStamp>
+    </file>
+  </files>
+
+  <contentIndex xmlns="">
+    <reportStep xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <miniStep xmlns="">
+        <number xmlns="">0</number>
+        <offset xmlns="">72</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">1</number>
+        <offset xmlns="">1548</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">2</number>
+        <offset xmlns="">3024</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">3</number>
+        <offset xmlns="">4500</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">4</number>
+        <offset xmlns="">5976</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">5</number>
+        <offset xmlns="">7452</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">6</number>
+        <offset xmlns="">8928</offset>
+      </miniStep>
+    </reportStep>
+    <reportStep xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <miniStep xmlns="">
+        <number xmlns="">7</number>
+        <offset xmlns="">10440</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">8</number>
+        <offset xmlns="">11916</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">9</number>
+        <offset xmlns="">13392</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">10</number>
+        <offset xmlns="">14868</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">11</number>
+        <offset xmlns="">16344</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">12</number>
+        <offset xmlns="">17820</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">13</number>
+        <offset xmlns="">19296</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">14</number>
+        <offset xmlns="">20772</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">15</number>
+        <offset xmlns="">22248</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">16</number>
+        <offset xmlns="">23724</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">17</number>
+        <offset xmlns="">25200</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">18</number>
+        <offset xmlns="">26676</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">19</number>
+        <offset xmlns="">28152</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">20</number>
+        <offset xmlns="">29628</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">21</number>
+        <offset xmlns="">31104</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">22</number>
+        <offset xmlns="">32580</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">23</number>
+        <offset xmlns="">34056</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">24</number>
+        <offset xmlns="">35532</offset>
+      </miniStep>
+    </reportStep>
+    <reportStep xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <miniStep xmlns="">
+        <number xmlns="">25</number>
+        <offset xmlns="">37044</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">26</number>
+        <offset xmlns="">38520</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">27</number>
+        <offset xmlns="">39996</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">28</number>
+        <offset xmlns="">41472</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">29</number>
+        <offset xmlns="">42948</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">30</number>
+        <offset xmlns="">44424</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">31</number>
+        <offset xmlns="">45900</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">32</number>
+        <offset xmlns="">47376</offset>
+      </miniStep>
+    </reportStep>
+    <reportStep xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <miniStep xmlns="">
+        <number xmlns="">33</number>
+        <offset xmlns="">48888</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">34</number>
+        <offset xmlns="">50364</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">35</number>
+        <offset xmlns="">51840</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">36</number>
+        <offset xmlns="">53316</offset>
+      </miniStep>
+    </reportStep>
+    <reportStep xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <miniStep xmlns="">
+        <number xmlns="">37</number>
+        <offset xmlns="">54828</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">38</number>
+        <offset xmlns="">56304</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">39</number>
+        <offset xmlns="">57780</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">40</number>
+        <offset xmlns="">59256</offset>
+      </miniStep>
+    </reportStep>
+    <reportStep xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <miniStep xmlns="">
+        <number xmlns="">41</number>
+        <offset xmlns="">60768</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">42</number>
+        <offset xmlns="">62244</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">43</number>
+        <offset xmlns="">63720</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">44</number>
+        <offset xmlns="">65196</offset>
+      </miniStep>
+    </reportStep>
+    <reportStep xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <miniStep xmlns="">
+        <number xmlns="">45</number>
+        <offset xmlns="">66708</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">46</number>
+        <offset xmlns="">68184</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">47</number>
+        <offset xmlns="">69660</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">48</number>
+        <offset xmlns="">71136</offset>
+      </miniStep>
+    </reportStep>
+    <reportStep xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <miniStep xmlns="">
+        <number xmlns="">49</number>
+        <offset xmlns="">72648</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">50</number>
+        <offset xmlns="">74124</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">51</number>
+        <offset xmlns="">75600</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">52</number>
+        <offset xmlns="">77076</offset>
+      </miniStep>
+    </reportStep>
+    <reportStep xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <miniStep xmlns="">
+        <number xmlns="">53</number>
+        <offset xmlns="">78588</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">54</number>
+        <offset xmlns="">80064</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">55</number>
+        <offset xmlns="">81540</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">56</number>
+        <offset xmlns="">83016</offset>
+      </miniStep>
+    </reportStep>
+    <reportStep xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <miniStep xmlns="">
+        <number xmlns="">57</number>
+        <offset xmlns="">84528</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">58</number>
+        <offset xmlns="">86004</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">59</number>
+        <offset xmlns="">87480</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">60</number>
+        <offset xmlns="">88956</offset>
+      </miniStep>
+    </reportStep>
+    <reportStep xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <miniStep xmlns="">
+        <number xmlns="">61</number>
+        <offset xmlns="">90468</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">62</number>
+        <offset xmlns="">91944</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">63</number>
+        <offset xmlns="">93420</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">64</number>
+        <offset xmlns="">94896</offset>
+      </miniStep>
+    </reportStep>
+    <reportStep xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <miniStep xmlns="">
+        <number xmlns="">65</number>
+        <offset xmlns="">96408</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">66</number>
+        <offset xmlns="">97884</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">67</number>
+        <offset xmlns="">99360</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">68</number>
+        <offset xmlns="">100836</offset>
+      </miniStep>
+    </reportStep>
+    <reportStep xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <miniStep xmlns="">
+        <number xmlns="">69</number>
+        <offset xmlns="">102348</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">70</number>
+        <offset xmlns="">103824</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">71</number>
+        <offset xmlns="">105300</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">72</number>
+        <offset xmlns="">106776</offset>
+      </miniStep>
+    </reportStep>
+    <reportStep xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <miniStep xmlns="">
+        <number xmlns="">73</number>
+        <offset xmlns="">108288</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">74</number>
+        <offset xmlns="">109764</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">75</number>
+        <offset xmlns="">111240</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">76</number>
+        <offset xmlns="">112716</offset>
+      </miniStep>
+    </reportStep>
+    <reportStep xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <miniStep xmlns="">
+        <number xmlns="">77</number>
+        <offset xmlns="">114228</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">78</number>
+        <offset xmlns="">115704</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">79</number>
+        <offset xmlns="">117180</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">80</number>
+        <offset xmlns="">118656</offset>
+      </miniStep>
+    </reportStep>
+    <reportStep xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <miniStep xmlns="">
+        <number xmlns="">81</number>
+        <offset xmlns="">120168</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">82</number>
+        <offset xmlns="">121644</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">83</number>
+        <offset xmlns="">123120</offset>
+      </miniStep>
+      <miniStep xmlns="">
+        <number xmlns="">84</number>
+        <offset xmlns="">124596</offset>
+      </miniStep>
+    </reportStep>
+    <reportStep xmlns="">
+      <fileName xmlns="">ALWYN_CASE16.UNSMRY</fileName>
+      <miniStep xmlns="">
+        <number xmlns="">85</number>
+        <offset xmlns="">126108</offset>
+      </miniStep>
+    </reportStep>
+  </contentIndex>
+
+</summaryContentIndex>
