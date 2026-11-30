@@ -610,15 +610,29 @@ class ReservoirViewer3D {
 
   /**
    * Composite the live WebGL 3D scene + 2D HUD (wells/labels/triad) + Colorbar + Title
-   * onto an offscreen 2D canvas for crisp static PNG and animated GIF exports.
+   * onto an offscreen 2D canvas. When targetWidth > 0, natively re-renders WebGL & 2D HUD
+   * at true HD/2K resolution (scaling DPR proportionally) so exported PNGs & GIFs are razor-sharp!
    */
-  captureCompositeCanvas(titleText = "", subtitleText = "", maxWidth = 0) {
+  captureCompositeCanvas(titleText = "", subtitleText = "", targetWidth = 0) {
+    const origW = this.canvas.width;
+    const origH = this.canvas.height;
+    const origDpr = this.dpr || 1;
+    const aspect = origH / Math.max(1, origW);
+
+    let W = origW, H = origH;
+    let resized = false;
+    if (targetWidth > 0 && Math.abs(targetWidth - origW) > 8) {
+      W = Math.round(targetWidth);
+      H = Math.max(200, Math.round(W * aspect));
+      this.canvas.width = W;
+      this.canvas.height = H;
+      this.glCanvas.width = W;
+      this.glCanvas.height = H;
+      this.dpr = origDpr * (W / Math.max(1, origW));
+      resized = true;
+    }
+
     this.render();
-    const srcW = this.canvas.width;
-    const srcH = this.canvas.height;
-    const scale = (maxWidth > 0 && srcW > maxWidth) ? (maxWidth / srcW) : 1.0;
-    const W = Math.max(200, Math.round(srcW * scale));
-    const H = Math.max(150, Math.round(srcH * scale));
 
     const out = document.createElement("canvas");
     out.width = W;
@@ -630,67 +644,82 @@ class ReservoirViewer3D {
     ctx.fillStyle = bgCol;
     ctx.fillRect(0, 0, W, H);
 
-    // 1. WebGL 3D layer (if in 3D mode)
+    // 1. Native HD WebGL 3D layer (if in 3D mode)
     if (this.renderMode === "3d" && this.gl && this.glCanvas.style.display !== "none") {
       ctx.drawImage(this.glCanvas, 0, 0, W, H);
     }
-    // 2. 2D HUD layer (wells, perforation markers, labels, triad, or 2D map)
+    // 2. Native HD 2D HUD layer (wells, perforation markers, labels, triad, or 2D map)
     ctx.drawImage(this.canvas, 0, 0, W, H);
+
+    // Restore live viewport dimensions immediately
+    if (resized) {
+      this.canvas.width = origW;
+      this.canvas.height = origH;
+      this.glCanvas.width = origW;
+      this.glCanvas.height = origH;
+      this.dpr = origDpr;
+      this.render();
+    }
+
+    const uiScale = W / 960;
 
     // 3. Title & timestep pill (top-left)
     if (titleText || subtitleText) {
-      const fSize = Math.max(11, Math.round(13 * (W / 900)));
-      const subSize = Math.max(10, Math.round(11 * (W / 900)));
+      const fSize = Math.max(13, Math.round(15 * uiScale));
+      const subSize = Math.max(11, Math.round(12.5 * uiScale));
+      const padX = Math.round(14 * uiScale);
+      const padY = Math.round(10 * uiScale);
       ctx.save();
       ctx.font = `bold ${fSize}px Segoe UI, Arial, sans-serif`;
       const tw1 = titleText ? ctx.measureText(titleText).width : 0;
       ctx.font = `${subSize}px Consolas, monospace`;
       const tw2 = subtitleText ? ctx.measureText(subtitleText).width : 0;
-      const boxW = Math.max(tw1, tw2) + 22;
-      const boxH = (titleText && subtitleText) ? (fSize + subSize + 18) : (fSize + 16);
-      ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
+      const boxW = Math.max(tw1, tw2) + padX * 2;
+      const boxH = (titleText && subtitleText) ? (fSize + subSize + padY * 2 + 6) : (fSize + padY * 2);
+      const m = Math.round(16 * uiScale);
+      ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
       ctx.beginPath();
-      ctx.roundRect(12, 12, boxW, boxH, 6);
+      ctx.roundRect(m, m, boxW, boxH, Math.round(7 * uiScale));
       ctx.fill();
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.38)";
+      ctx.lineWidth = Math.max(1, uiScale);
       ctx.stroke();
 
-      let ty = 12 + fSize + 5;
+      let ty = m + padY + fSize * 0.85;
       if (titleText) {
         ctx.fillStyle = "#f8fafc";
         ctx.font = `bold ${fSize}px Segoe UI, Arial, sans-serif`;
         ctx.textAlign = "left";
-        ctx.fillText(titleText, 22, ty);
-        ty += subSize + 5;
+        ctx.fillText(titleText, m + padX, ty);
+        ty += subSize + 6;
       }
       if (subtitleText) {
         ctx.fillStyle = "#38bdf8";
         ctx.font = `${subSize}px Consolas, monospace`;
         ctx.textAlign = "left";
-        ctx.fillText(subtitleText, 22, ty);
+        ctx.fillText(subtitleText, m + padX, ty);
       }
       ctx.restore();
     }
 
-    // 4. Right-edge Colorbar card (with Min / Mid / Max & current colormap / swap state)
+    // 4. Right-edge crisp HD Colorbar card (with Min / Mid / Max & current colormap / swap state)
     if (this.propData) {
-      const cbW = Math.max(66, Math.round(78 * (W / 960)));
-      const cbH = Math.min(H - 32, Math.max(160, Math.round(H * 0.72)));
-      const cbX = W - cbW - 12;
+      const cbW = Math.max(84, Math.round(96 * uiScale));
+      const cbH = Math.min(H - Math.round(36 * uiScale), Math.max(200, Math.round(H * 0.72)));
+      const cbX = W - cbW - Math.round(16 * uiScale);
       const cbY = Math.round((H - cbH) * 0.5);
-      const barW = Math.max(12, Math.round(16 * (W / 960)));
-      const barX = cbX + 10;
-      const barTop = cbY + 22;
-      const barH = cbH - 34;
+      const barW = Math.max(16, Math.round(19 * uiScale));
+      const barX = cbX + Math.round(12 * uiScale);
+      const barTop = cbY + Math.round(28 * uiScale);
+      const barH = cbH - Math.round(42 * uiScale);
 
       ctx.save();
-      ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
+      ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
       ctx.beginPath();
-      ctx.roundRect(cbX, cbY, cbW, cbH, 7);
+      ctx.roundRect(cbX, cbY, cbW, cbH, Math.round(8 * uiScale));
       ctx.fill();
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.3)";
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.34)";
+      ctx.lineWidth = Math.max(1, uiScale);
       ctx.stroke();
 
       for (let y = 0; y < barH; y++) {
@@ -699,21 +728,21 @@ class ReservoirViewer3D {
         ctx.fillStyle = `rgb(${r},${g},${b})`;
         ctx.fillRect(barX, barTop + y, barW, 1.5);
       }
-      ctx.strokeStyle = "rgba(255,255,255,0.22)";
+      ctx.strokeStyle = "rgba(255,255,255,0.25)";
       ctx.strokeRect(barX, barTop, barW, barH);
 
       const [lo, hi] = this.getScaleBounds();
       const fmt = v => Math.abs(v) >= 100 ? v.toFixed(1) : (Math.abs(v) >= 1 ? v.toFixed(2) : v.toFixed(3));
-      const lblFont = Math.max(9, Math.round(10.5 * (W / 960)));
-      ctx.fillStyle = "#e2e8f0";
+      const lblFont = Math.max(10.5, Math.round(11.5 * uiScale));
+      ctx.fillStyle = "#f8fafc";
       ctx.font = `bold ${lblFont}px Consolas, monospace`;
       ctx.textAlign = "center";
-      ctx.fillText(this.propData.name || "", cbX + cbW * 0.5, cbY + 14);
+      ctx.fillText(this.propData.name || "", cbX + cbW * 0.5, cbY + Math.round(18 * uiScale));
 
       ctx.font = `${lblFont}px Consolas, monospace`;
       ctx.textAlign = "left";
-      const tx = barX + barW + 5;
-      ctx.fillText(fmt(hi), tx, barTop + lblFont * 0.8);
+      const tx = barX + barW + Math.round(7 * uiScale);
+      ctx.fillText(fmt(hi), tx, barTop + lblFont * 0.85);
       ctx.fillText(fmt(0.5 * (lo + hi)), tx, barTop + barH * 0.5 + lblFont * 0.35);
       ctx.fillText(fmt(lo), tx, barTop + barH);
       ctx.restore();
@@ -723,7 +752,9 @@ class ReservoirViewer3D {
   }
 
   exportPng(titleText = "", subtitleText = "", filename = "resviz_3d.png") {
-    const out = this.captureCompositeCanvas(titleText, subtitleText, 0);
+    // Super-sample natively to crisp 2K HD (>= 1920px wide)
+    const targetW = Math.max(1920, this.canvas.width * 2);
+    const out = this.captureCompositeCanvas(titleText, subtitleText, targetW);
     out.toBlob(blob => {
       if (!blob) return;
       const a = document.createElement("a");

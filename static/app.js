@@ -9,8 +9,9 @@
 
 const BUNDLED_STATIC_CASES = [
   {
-    id: "SPE1CASE1_demo",
+    id: "SPE1CASE1_default",
     name: "SPE1CASE1",
+    eager: true,
     files: [
       "./sample_data/SPE1CASE1/SPE1CASE1.EGRID",
       "./sample_data/SPE1CASE1/SPE1CASE1.INIT",
@@ -24,16 +25,16 @@ const BUNDLED_STATIC_CASES = [
     ]
   },
   {
-    id: "DEMO_waterflood",
-    name: "DEMO",
+    id: "ALWYN_CASE16_default",
+    name: "ALWYN_CASE16",
+    eager: false, // Streamed right after SPE1CASE1 renders so initial page load is instant
     files: [
-      "./sample_data/DEMO/DEMO.EGRID",
-      "./sample_data/DEMO/DEMO.INIT",
-      "./sample_data/DEMO/DEMO.UNRST",
-      "./sample_data/DEMO/DEMO.SMSPEC",
-      "./sample_data/DEMO/DEMO.UNSMRY",
-      "./sample_data/DEMO/DEMO.PRT",
-      "./sample_data/DEMO/DEMO.MSG"
+      "./sample_data/ALWYN_CASE16/ALWYN_CASE16.EGRID",
+      "./sample_data/ALWYN_CASE16/ALWYN_CASE16.INIT",
+      "./sample_data/ALWYN_CASE16/ALWYN_CASE16.UNRST",
+      "./sample_data/ALWYN_CASE16/ALWYN_CASE16.SMSPEC",
+      "./sample_data/ALWYN_CASE16/ALWYN_CASE16.UNSMRY",
+      "./sample_data/ALWYN_CASE16/ALWYN_CASE16.MSG"
     ]
   }
 ];
@@ -77,6 +78,28 @@ function getActiveCase() {
 // Mode Detection & Bundled Sample Preloading (for HF Static Space / GitHub Pages)
 // =========================================================================
 
+async function _preloadBundledCase(b) {
+  try {
+    const items = [];
+    for (const url of b.files) {
+      const resp = await fetch(url);
+      if (resp.ok) {
+        items.push({ name: url.split("/").pop(), buffer: await resp.arrayBuffer() });
+      }
+    }
+    if (items.length) {
+      const parsed = window.ClientEclParser.parseCaseFiles(b.id, b.name, items, "Bundled Sample");
+      if (parsed.meta.has_3d || parsed.meta.has_2d) {
+        state.localCases[b.id] = parsed;
+        return true;
+      }
+    }
+  } catch (ex) {
+    console.warn("Could not preload sample", b.name, ex);
+  }
+  return false;
+}
+
 async function detectRuntimeMode() {
   try {
     const r = await fetch("/api/health", { cache: "no-store" });
@@ -94,23 +117,23 @@ async function detectRuntimeMode() {
   state.staticMode = true;
   const folderBox = document.getElementById("localFolderBox");
   if (folderBox) folderBox.style.display = "none";
-  setStatus("Client-Side Static Mode (100% in-browser, private local parsing).", "ok");
+  setStatus("Client-Side Static Mode — loading SPE1CASE1...", "ok");
 
-  for (const b of BUNDLED_STATIC_CASES) {
-    try {
-      const items = [];
-      for (const url of b.files) {
-        const resp = await fetch(url);
-        if (resp.ok) {
-          items.push({ name: url.split("/").pop(), buffer: await resp.arrayBuffer() });
-        }
-      }
-      if (items.length) {
-        const parsed = window.ClientEclParser.parseCaseFiles(b.id, b.name, items, "Bundled Sample");
-        state.localCases[b.id] = parsed;
-      }
-    } catch (ex) {
-      console.warn("Could not preload sample", b.name, ex);
+  // Load lightweight SPE1CASE1 first so the 3D/2D app becomes interactive immediately
+  for (const b of BUNDLED_STATIC_CASES.filter(x => x.eager)) {
+    await _preloadBundledCase(b);
+  }
+}
+
+async function preloadDeferredStaticCases() {
+  if (!state.staticMode) return;
+  for (const b of BUNDLED_STATIC_CASES.filter(x => !x.eager)) {
+    setStatus(`Loading bundled Corner-Point case ${b.name}...`);
+    const ok = await _preloadBundledCase(b);
+    if (ok) {
+      state.selected2DCaseIds.add(b.id);
+      await refreshCases(b.id);
+      setStatus(`Ready — loaded SPE1CASE1 & ${b.name} (100% client-side).`, "ok");
     }
   }
 }
@@ -914,10 +937,12 @@ async function export3DGif() {
   const prop = state.currentPropName || "PROPERTY";
   const origStep = state.currentStep;
   const origYaw = viewer3d.yaw;
-  const gifMaxW = 720;
+  // Render frames natively at crisp HD (1280px wide) + build Adaptive 256-color Median-Cut palette!
+  const gifTargetW = 1280;
 
   try {
-    let encoder = null;
+    const capturedFrames = []; // [{rgba, delayMs, width, height}]
+
     if (isDynamic) {
       // Animate through every simulation timestep (exactly what Play button does)
       const totalSteps = c.timesteps.length;
@@ -928,17 +953,21 @@ async function export3DGif() {
 
       for (let idx = 0; idx < frames.length; idx++) {
         const s = frames[idx];
-        setStatus(`Encoding GIF frame ${idx + 1} / ${frames.length} (Step ${s})...`);
+        setStatus(`Rendering HD frame ${idx + 1} / ${frames.length} (Step ${s})...`);
         state.currentStep = s;
         document.getElementById("stepSlider").value = String(s);
         await load3DProperty();
         await new Promise(r => requestAnimationFrame(r));
 
         const stepText = document.getElementById("stepLabel")?.textContent || `Step ${s}`;
-        const frameCanvas = viewer3d.captureCompositeCanvas(`${c.name} · ${prop}`, stepText, gifMaxW);
-        if (!encoder) encoder = new window.SimpleGifEncoder(frameCanvas.width, frameCanvas.height, 360);
+        const frameCanvas = viewer3d.captureCompositeCanvas(`${c.name} · ${prop}`, stepText, gifTargetW);
         const rgba = frameCanvas.getContext("2d").getImageData(0, 0, frameCanvas.width, frameCanvas.height).data;
-        encoder.addFrameFromRgba(rgba, idx === frames.length - 1 ? 1100 : 360);
+        capturedFrames.push({
+          rgba,
+          width: frameCanvas.width,
+          height: frameCanvas.height,
+          delayMs: idx === frames.length - 1 ? 1100 : 360
+        });
       }
 
       // Restore original timestep cleanly
@@ -946,29 +975,45 @@ async function export3DGif() {
       document.getElementById("stepSlider").value = String(origStep);
       await load3DProperty();
     } else {
-      // Static property / EGRID-only model: export a smooth 24-frame 360° 3D turntable GIF!
+      // Static property / EGRID-only model: export a smooth 24-frame 360° HD turntable GIF!
       const nFrames = 24;
       for (let i = 0; i < nFrames; i++) {
-        setStatus(`Encoding 360° orbit GIF frame ${i + 1} / ${nFrames}...`);
+        setStatus(`Rendering 360° HD frame ${i + 1} / ${nFrames}...`);
         viewer3d.yaw = origYaw + (i / nFrames) * Math.PI * 2;
         await new Promise(r => requestAnimationFrame(r));
-        const frameCanvas = viewer3d.captureCompositeCanvas(`${c.name} · ${prop}`, "360° Turntable", gifMaxW);
-        if (!encoder) encoder = new window.SimpleGifEncoder(frameCanvas.width, frameCanvas.height, 110);
+        const frameCanvas = viewer3d.captureCompositeCanvas(`${c.name} · ${prop}`, "360° Turntable", gifTargetW);
         const rgba = frameCanvas.getContext("2d").getImageData(0, 0, frameCanvas.width, frameCanvas.height).data;
-        encoder.addFrameFromRgba(rgba, 110);
+        capturedFrames.push({
+          rgba,
+          width: frameCanvas.width,
+          height: frameCanvas.height,
+          delayMs: 110
+        });
       }
       viewer3d.yaw = origYaw;
       viewer3d.render();
     }
 
+    // Build an adaptive 256-color Median-Cut palette from start/middle/end frames for banding-free HD quality
+    setStatus(`Building adaptive HD palette & encoding ${capturedFrames.length} GIF frames...`);
+    await new Promise(r => setTimeout(r, 0));
+    const sampleIdx = [...new Set([0, Math.floor(capturedFrames.length / 2), capturedFrames.length - 1])];
+    const paletteBundle = window.SimpleGifEncoder.buildAdaptivePalette(sampleIdx.map(i => capturedFrames[i].rgba), 256);
+
+    const f0 = capturedFrames[0];
+    const encoder = new window.SimpleGifEncoder(f0.width, f0.height, 360, paletteBundle);
+    for (let i = 0; i < capturedFrames.length; i++) {
+      encoder.addFrameFromRgba(capturedFrames[i].rgba, capturedFrames[i].delayMs);
+    }
+
     const blob = encoder.finishBlob();
-    const slug = `${c.name}_${prop}_${isDynamic ? "animation" : "360"}`.replace(/[^a-zA-Z0-9_-]+/g, "_");
+    const slug = `${c.name}_${prop}_${isDynamic ? "HD_animation" : "HD_360"}`.replace(/[^a-zA-Z0-9_-]+/g, "_");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = `${slug}.gif`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-    setStatus(`Exported 3D GIF: ${slug}.gif (${(blob.size / 1024).toFixed(0)} KB)`, "ok");
+    setStatus(`Exported HD GIF (${f0.width}×${f0.height}): ${slug}.gif (${(blob.size / 1024).toFixed(0)} KB)`, "ok");
   } catch (ex) {
     setStatus(`GIF export failed: ${ex.message}`, "err");
   } finally {
@@ -1149,4 +1194,5 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   await detectRuntimeMode();
   await refreshCases();
+  preloadDeferredStaticCases();
 });

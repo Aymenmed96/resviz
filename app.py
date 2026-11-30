@@ -19,9 +19,8 @@ from resviz.server import CaseRegistry, create_server
 
 APP_ROOT = Path(__file__).resolve().parent
 DEFAULT_PRELOAD_CANDIDATES = [
-    APP_ROOT.parent / "eclipse_simulator" / "output" / "SPE1",
-    APP_ROOT.parent / "eclipse_simulator" / "output" / "DEMO_WATERFLOOD",
-    APP_ROOT / "sample_data",
+    APP_ROOT / "sample_data" / "SPE1CASE1",
+    APP_ROOT / "sample_data" / "ALWYN_CASE16",
 ]
 
 
@@ -49,9 +48,7 @@ def main() -> int:
     if args.preload is not None:
         preload_dirs = args.preload
     else:
-        # Prefer local simulator outputs if available; fall back to bundled sample_data for cloud hosting
-        local_hits = [p for p in DEFAULT_PRELOAD_CANDIDATES[:2] if p.exists()]
-        preload_dirs = local_hits if local_hits else [p for p in DEFAULT_PRELOAD_CANDIDATES[2:] if p.exists()]
+        preload_dirs = [p for p in DEFAULT_PRELOAD_CANDIDATES if p.exists()]
 
     for d in preload_dirs:
         try:
