@@ -41,7 +41,7 @@
       <div class="panel" style="flex:1;display:flex;flex-direction:column;">
         <div class="row-between" style="margin-bottom:6px;">
           <div class="panel-title" style="margin:0;">Loaded Cases (<span id="caseCount">0</span>)</div>
-          <span style="font-size:10.5px;color:var(--muted);">Check = 2D Overlay</span>
+          <span style="font-size:10px;color:var(--muted);">● 3D Active · ☑ 2D</span>
         </div>
         <div id="caseList" class="case-list"></div>
       </div>
@@ -66,7 +66,7 @@
               <div class="viewport-toolbar">
                 <div class="row" style="flex-wrap:wrap;">
                   <select id="propSelect" style="width:170px;"></select>
-                  <select id="cmapSelect" style="width:110px;">
+                  <select id="cmapSelect" style="width:105px;">
                     <option value="turbo">Turbo</option>
                     <option value="viridis">Viridis</option>
                     <option value="plasma">Plasma</option>
@@ -74,6 +74,7 @@
                     <option value="jet">Jet</option>
                     <option value="coolwarm">Cool-Warm</option>
                   </select>
+                  <button id="btnSwapColors" class="btn btn-sm" title="Swap / Invert 3D colormap direction (High ↔ Low)">⇅ Swap Colors</button>
                   <select id="renderModeSelect" style="width:130px;">
                     <option value="3d">3D Perspective</option>
                     <option value="2d_ij">2D Layer Map (I-J)</option>
@@ -91,10 +92,12 @@
                     <input id="chkGlobalScale" type="checkbox" checked /> Lock Scale
                   </label>
                 </div>
-                <div class="row">
+                <div class="row" style="flex-wrap:wrap;">
                   <button id="btnPlay" class="btn btn-primary btn-sm">Play</button>
-                  <input id="stepSlider" type="range" min="0" max="0" value="0" style="width:160px;accent-color:var(--accent);" />
-                  <span id="stepLabel" style="font-family:Consolas,monospace;font-size:11.5px;min-width:125px;text-align:right;">Step 0 (0.0 d)</span>
+                  <input id="stepSlider" type="range" min="0" max="0" value="0" style="width:150px;accent-color:var(--accent);" />
+                  <span id="stepLabel" style="font-family:Consolas,monospace;font-size:11.5px;min-width:120px;text-align:right;">Step 0 (0.0 d)</span>
+                  <button id="btnExport3DPng" class="btn btn-sm" title="Export current 3D view + colorbar as PNG">PNG</button>
+                  <button id="btnExport3DGif" class="btn btn-sm" title="Export animated simulation timesteps (or 360° orbit for static models) as GIF">GIF</button>
                 </div>
               </div>
 
@@ -102,10 +105,15 @@
                 <canvas id="canvas3d"></canvas>
                 <div id="hud3d" class="hud-overlay">Left-drag: Rotate | Shift/Right-drag: Pan | Wheel: Zoom | Click cell: Inspect</div>
                 <div class="colorbar-overlay">
-                  <span id="cbMax">--</span>
-                  <canvas id="colorbarCanvas" width="16" height="220"></canvas>
-                  <span id="cbMid">--</span>
-                  <span id="cbMin">--</span>
+                  <button id="btnSwapColorsBar" class="cb-swap-btn" title="Swap / Invert colormap direction">⇅</button>
+                  <div class="cb-body">
+                    <canvas id="colorbarCanvas" width="16" height="220"></canvas>
+                    <div class="cb-labels">
+                      <span id="cbMax">--</span>
+                      <span id="cbMid">--</span>
+                      <span id="cbMin">--</span>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -250,6 +258,7 @@
   </div>
 
   <script src="./static/ecl_parser.js"></script>
+  <script src="./static/gif_encoder.js"></script>
   <script src="./static/viewer3d.js"></script>
   <script src="./static/charts2d.js"></script>
   <script src="./static/app.js"></script>

@@ -288,6 +288,7 @@ class ReservoirViewer3D {
     this.grid = null;
     this.propData = null;
     this._colormap = "turbo";
+    this._invertColors = false;
     this.renderMode = "3d"; // "3d" | "2d_ij"
     this.wireframe = true;
     this.showWells = true;
@@ -328,6 +329,17 @@ class ReservoirViewer3D {
   // Dirty-tracking accessors so camera drag / Z-Exag NEVER rebuilds the GPU mesh!
   get colormap() { return this._colormap; }
   set colormap(v) { if (this._colormap !== v) { this._colormap = v; this._meshDirty = true; } }
+
+  get invertColors() { return this._invertColors; }
+  set invertColors(v) {
+    const b = Boolean(v);
+    if (this._invertColors !== b) { this._invertColors = b; this._meshDirty = true; }
+  }
+
+  _sampleColor(t) {
+    const u = Math.max(0, Math.min(1, t));
+    return sampleColormap(this._colormap, this._invertColors ? (1 - u) : u);
+  }
 
   get lockGlobalScale() { return this._lockGlobalScale; }
   set lockGlobalScale(v) { if (this._lockGlobalScale !== v) { this._lockGlobalScale = v; this._meshDirty = true; } }
@@ -582,15 +594,144 @@ class ReservoirViewer3D {
     const w = this.cbCanvas.width, h = this.cbCanvas.height;
     for (let y = 0; y < h; y++) {
       const t = 1 - y / (h - 1);
-      const [r, g, b] = sampleColormap(this.colormap, t);
+      const [r, g, b] = this._sampleColor(t);
       ctx.fillStyle = `rgb(${r},${g},${b})`;
       ctx.fillRect(0, y, w, 1);
     }
     const [lo, hi] = this.getScaleBounds();
     const fmt = v => Math.abs(v) >= 100 ? v.toFixed(1) : (Math.abs(v) >= 1 ? v.toFixed(2) : v.toFixed(3));
-    document.getElementById("cbMax").textContent = fmt(hi);
-    document.getElementById("cbMid").textContent = fmt(0.5 * (lo + hi));
-    document.getElementById("cbMin").textContent = fmt(lo);
+    const elMax = document.getElementById("cbMax");
+    const elMid = document.getElementById("cbMid");
+    const elMin = document.getElementById("cbMin");
+    if (elMax) elMax.textContent = fmt(hi);
+    if (elMid) elMid.textContent = fmt(0.5 * (lo + hi));
+    if (elMin) elMin.textContent = fmt(lo);
+  }
+
+  /**
+   * Composite the live WebGL 3D scene + 2D HUD (wells/labels/triad) + Colorbar + Title
+   * onto an offscreen 2D canvas for crisp static PNG and animated GIF exports.
+   */
+  captureCompositeCanvas(titleText = "", subtitleText = "", maxWidth = 0) {
+    this.render();
+    const srcW = this.canvas.width;
+    const srcH = this.canvas.height;
+    const scale = (maxWidth > 0 && srcW > maxWidth) ? (maxWidth / srcW) : 1.0;
+    const W = Math.max(200, Math.round(srcW * scale));
+    const H = Math.max(150, Math.round(srcH * scale));
+
+    const out = document.createElement("canvas");
+    out.width = W;
+    out.height = H;
+    const ctx = out.getContext("2d");
+
+    const cs = getComputedStyle(document.body);
+    const bgCol = cs.getPropertyValue("--canvas-bg").trim() || "#090d16";
+    ctx.fillStyle = bgCol;
+    ctx.fillRect(0, 0, W, H);
+
+    // 1. WebGL 3D layer (if in 3D mode)
+    if (this.renderMode === "3d" && this.gl && this.glCanvas.style.display !== "none") {
+      ctx.drawImage(this.glCanvas, 0, 0, W, H);
+    }
+    // 2. 2D HUD layer (wells, perforation markers, labels, triad, or 2D map)
+    ctx.drawImage(this.canvas, 0, 0, W, H);
+
+    // 3. Title & timestep pill (top-left)
+    if (titleText || subtitleText) {
+      const fSize = Math.max(11, Math.round(13 * (W / 900)));
+      const subSize = Math.max(10, Math.round(11 * (W / 900)));
+      ctx.save();
+      ctx.font = `bold ${fSize}px Segoe UI, Arial, sans-serif`;
+      const tw1 = titleText ? ctx.measureText(titleText).width : 0;
+      ctx.font = `${subSize}px Consolas, monospace`;
+      const tw2 = subtitleText ? ctx.measureText(subtitleText).width : 0;
+      const boxW = Math.max(tw1, tw2) + 22;
+      const boxH = (titleText && subtitleText) ? (fSize + subSize + 18) : (fSize + 16);
+      ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
+      ctx.beginPath();
+      ctx.roundRect(12, 12, boxW, boxH, 6);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      let ty = 12 + fSize + 5;
+      if (titleText) {
+        ctx.fillStyle = "#f8fafc";
+        ctx.font = `bold ${fSize}px Segoe UI, Arial, sans-serif`;
+        ctx.textAlign = "left";
+        ctx.fillText(titleText, 22, ty);
+        ty += subSize + 5;
+      }
+      if (subtitleText) {
+        ctx.fillStyle = "#38bdf8";
+        ctx.font = `${subSize}px Consolas, monospace`;
+        ctx.textAlign = "left";
+        ctx.fillText(subtitleText, 22, ty);
+      }
+      ctx.restore();
+    }
+
+    // 4. Right-edge Colorbar card (with Min / Mid / Max & current colormap / swap state)
+    if (this.propData) {
+      const cbW = Math.max(66, Math.round(78 * (W / 960)));
+      const cbH = Math.min(H - 32, Math.max(160, Math.round(H * 0.72)));
+      const cbX = W - cbW - 12;
+      const cbY = Math.round((H - cbH) * 0.5);
+      const barW = Math.max(12, Math.round(16 * (W / 960)));
+      const barX = cbX + 10;
+      const barTop = cbY + 22;
+      const barH = cbH - 34;
+
+      ctx.save();
+      ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
+      ctx.beginPath();
+      ctx.roundRect(cbX, cbY, cbW, cbH, 7);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.3)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      for (let y = 0; y < barH; y++) {
+        const t = 1 - y / Math.max(1, barH - 1);
+        const [r, g, b] = this._sampleColor(t);
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.fillRect(barX, barTop + y, barW, 1.5);
+      }
+      ctx.strokeStyle = "rgba(255,255,255,0.22)";
+      ctx.strokeRect(barX, barTop, barW, barH);
+
+      const [lo, hi] = this.getScaleBounds();
+      const fmt = v => Math.abs(v) >= 100 ? v.toFixed(1) : (Math.abs(v) >= 1 ? v.toFixed(2) : v.toFixed(3));
+      const lblFont = Math.max(9, Math.round(10.5 * (W / 960)));
+      ctx.fillStyle = "#e2e8f0";
+      ctx.font = `bold ${lblFont}px Consolas, monospace`;
+      ctx.textAlign = "center";
+      ctx.fillText(this.propData.name || "", cbX + cbW * 0.5, cbY + 14);
+
+      ctx.font = `${lblFont}px Consolas, monospace`;
+      ctx.textAlign = "left";
+      const tx = barX + barW + 5;
+      ctx.fillText(fmt(hi), tx, barTop + lblFont * 0.8);
+      ctx.fillText(fmt(0.5 * (lo + hi)), tx, barTop + barH * 0.5 + lblFont * 0.35);
+      ctx.fillText(fmt(lo), tx, barTop + barH);
+      ctx.restore();
+    }
+
+    return out;
+  }
+
+  exportPng(titleText = "", subtitleText = "", filename = "resviz_3d.png") {
+    const out = this.captureCompositeCanvas(titleText, subtitleText, 0);
+    out.toBlob(blob => {
+      if (!blob) return;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    }, "image/png");
   }
 
   _getCameraParams(W, H) {
@@ -852,7 +993,7 @@ class ReservoirViewer3D {
           }
 
           const t = (vals[c] - lo) * invSpan;
-          const [cr, cg, cb] = sampleColormap(this._colormap, t);
+          const [cr, cg, cb] = this._sampleColor(t);
           const pid = c + 1;
           const pr = pid & 255, pg = (pid >> 8) & 255, pb = (pid >> 16) & 255;
 
@@ -1165,7 +1306,7 @@ class ReservoirViewer3D {
           const x3 = toMapX(cw[9]), y3 = toMapY(cw[10]);
 
           const t = (v - lo) / (hi - lo);
-          const [r, gr, bl] = sampleColormap(this._colormap, t);
+          const [r, gr, bl] = this._sampleColor(t);
           ctx.fillStyle = `rgb(${r},${gr},${bl})`;
           ctx.beginPath();
           ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.lineTo(x2, y2); ctx.lineTo(x3, y3);
@@ -1328,7 +1469,7 @@ class ReservoirViewer3D {
           project(x + hx, y + hy, z + hz), project(x - hx, y + hy, z + hz)
         ];
       }
-      const [br, bg, bb] = sampleColormap(this._colormap, (cell.v - lo) / (hi - lo));
+      const [br, bg, bb] = this._sampleColor((cell.v - lo) / (hi - lo));
       for (const f of FACES) {
         const p0 = vtx[f.idx[0]], p1 = vtx[f.idx[1]], p2 = vtx[f.idx[2]], p3 = vtx[f.idx[3]];
         const cross = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);

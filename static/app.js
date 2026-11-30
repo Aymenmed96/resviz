@@ -44,6 +44,7 @@ const state = {
   cases: [],
   activeCaseId: null,
   selected2DCaseIds: new Set(),
+  caseViewStates: {},   // case_id -> saved 3D view configuration (preserved across case switches until removed)
   summaryCache: {},
   currentGrid: null,
   currentProp: null,
@@ -214,14 +215,60 @@ async function deleteCase(caseId) {
 // Sidebar Case List & Selection
 // =========================================================================
 
+function saveCurrent3DViewState() {
+  const cid = state.activeCaseId;
+  if (!cid || !viewer3d || !state.currentGrid) return;
+  const propSel = document.getElementById("propSelect");
+  state.caseViewStates[cid] = {
+    propVal: propSel ? propSel.value : "",
+    currentStep: state.currentStep,
+    colormap: viewer3d.colormap,
+    invertColors: viewer3d.invertColors,
+    renderMode: viewer3d.renderMode,
+    yaw: viewer3d.yaw,
+    pitch: viewer3d.pitch,
+    zoom: viewer3d.zoom,
+    panX: viewer3d.panX,
+    panY: viewer3d.panY,
+    zExag: viewer3d.zExag,
+    explodePct: viewer3d.explodePct,
+    iMax: viewer3d.iMax,
+    jMax: viewer3d.jMax,
+    kFilter: viewer3d.kFilter,
+    cutMinPct: viewer3d.cutMinPct,
+    wireframe: viewer3d.wireframe,
+    showWells: viewer3d.showWells,
+    lockGlobalScale: viewer3d.lockGlobalScale
+  };
+  renderCaseList();
+}
+
+function syncSwapColorButtons() {
+  const inv = !!(viewer3d && viewer3d.invertColors);
+  const b1 = document.getElementById("btnSwapColors");
+  const b2 = document.getElementById("btnSwapColorsBar");
+  if (b1) b1.classList.toggle("btn-primary", inv);
+  if (b2) b2.classList.toggle("active", inv);
+}
+
+function toggleSwapColors() {
+  if (!viewer3d) return;
+  viewer3d.invertColors = !viewer3d.invertColors;
+  syncSwapColorButtons();
+  viewer3d.drawColorbar();
+  viewer3d.render();
+  saveCurrent3DViewState();
+}
+
 function renderCaseList() {
   document.getElementById("caseCount").textContent = String(state.cases.length);
   const container = document.getElementById("caseList");
   container.innerHTML = "";
 
   for (const c of state.cases) {
+    const isActive3D = c.case_id === state.activeCaseId;
     const item = document.createElement("div");
-    item.className = `case-item${c.case_id === state.activeCaseId ? " active" : ""}`;
+    item.className = `case-item${isActive3D ? " active" : ""}`;
 
     const checked = state.selected2DCaseIds.has(c.case_id) ? "checked" : "";
     const badges = [
@@ -229,16 +276,33 @@ function renderCaseList() {
       c.has_2d ? `<span class="badge badge-2d">2D (${c.summary_count})</span>` : ""
     ].join("");
 
+    const saved = state.caseViewStates[c.case_id];
+    let savedLine = "";
+    if (c.has_3d && saved && saved.propVal) {
+      const pName = saved.propVal.split(":")[1] || saved.propVal;
+      const isDyn = saved.propVal.startsWith("dynamic:");
+      const stepTxt = isDyn ? ` · Step ${saved.currentStep}` : "";
+      const invTxt = saved.invertColors ? " ⇅" : "";
+      const kTxt = saved.kFilter > 0 ? ` · K=${saved.kFilter}` : "";
+      savedLine = `<div class="case-saved-3d" title="Saved 3D visualization state">3D: ${pName}${stepTxt} · ${saved.colormap}${invTxt}${kTxt}</div>`;
+    } else if (c.has_3d && isActive3D && state.currentPropName) {
+      savedLine = `<div class="case-saved-3d">3D: ${state.currentPropName}</div>`;
+    }
+
     item.innerHTML = `
-      <div class="row-between">
-        <label class="row" style="cursor:pointer;flex:1;" onclick="event.stopPropagation()">
-          <input type="checkbox" class="case-2d-chk" data-id="${c.case_id}" ${checked} />
-          <span class="case-name">${c.name}</span>
-        </label>
+      <div class="row-between" style="gap:4px;">
+        <div class="row" style="flex:1;min-width:0;gap:5px;">
+          <span class="case-3d-pill${isActive3D ? " active" : ""}" title="${isActive3D ? "Currently displayed in 3D view" : "Click to show in 3D view"}">${isActive3D ? "● 3D" : "○ 3D"}</span>
+          <label class="row" style="cursor:pointer;gap:4px;font-size:10.5px;color:var(--muted);" onclick="event.stopPropagation()" title="Include in 2D curves overlay">
+            <input type="checkbox" class="case-2d-chk" data-id="${c.case_id}" ${checked} />2D
+          </label>
+          <span class="case-name" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${c.name}</span>
+        </div>
         <button class="btn btn-sm case-del-btn" data-id="${c.case_id}" title="Remove case" style="padding:1px 6px;">×</button>
       </div>
       <div style="margin-top:4px;">${badges}</div>
       <div class="case-meta">${c.unit_system} · ${(c.wells_3d || []).length} wells · ${c.timesteps.length} steps</div>
+      ${savedLine}
     `;
 
     item.addEventListener("click", () => selectActiveCase(c.case_id));
@@ -252,6 +316,8 @@ function renderCaseList() {
       await deleteCase(c.case_id);
       state.selected2DCaseIds.delete(c.case_id);
       delete state.summaryCache[c.case_id];
+      delete state.caseViewStates[c.case_id];
+      if (state.activeCaseId === c.case_id) state.activeCaseId = null;
       await refreshCases();
     });
 
@@ -268,19 +334,29 @@ async function refreshCases(autoSelectId = null) {
     });
   }
 
+  let nextActive = state.activeCaseId;
   if (autoSelectId && state.cases.some(c => c.case_id === autoSelectId)) {
-    state.activeCaseId = autoSelectId;
-  } else if (!state.cases.some(c => c.case_id === state.activeCaseId)) {
-    state.activeCaseId = state.cases.length ? state.cases[0].case_id : null;
+    nextActive = autoSelectId;
+  } else if (!state.cases.some(c => c.case_id === nextActive)) {
+    nextActive = state.cases.length ? state.cases[0].case_id : null;
   }
 
-  renderCaseList();
-  if (state.activeCaseId) await selectActiveCase(state.activeCaseId);
+  if (nextActive) {
+    await selectActiveCase(nextActive);
+  } else {
+    state.activeCaseId = null;
+    renderCaseList();
+  }
   await refresh2DStudio();
 }
 
 async function selectActiveCase(caseId) {
   stopAnimation();
+  // Save outgoing case's exact 3D view state before switching
+  if (state.activeCaseId && state.activeCaseId !== caseId && state.currentGrid) {
+    saveCurrent3DViewState();
+  }
+
   state.activeCaseId = caseId;
   renderCaseList();
 
@@ -290,7 +366,7 @@ async function selectActiveCase(caseId) {
     banner.textContent = "No case selected";
     return;
   }
-  banner.textContent = `Active: ${c.name} (${c.source_format} | ${c.unit_system})`;
+  banner.textContent = `Active 3D: ${c.name} (${c.source_format} | ${c.unit_system})`;
 
   const propSel = document.getElementById("propSelect");
   propSel.innerHTML = "";
@@ -317,21 +393,30 @@ async function selectActiveCase(caseId) {
     propSel.appendChild(og);
   }
 
-  const preferred = [
-    "dynamic:SGAS", "dynamic:SWAT", "dynamic:PRESSURE",
-    "static:PORO", "static:PERMX", "static:DEPTH", "static:DZ"
-  ];
-  for (const pref of preferred) {
-    if (Array.from(propSel.options).some(o => o.value === pref)) {
-      propSel.value = pref;
-      break;
+  const saved = state.caseViewStates[caseId] || null;
+  if (saved && saved.propVal && Array.from(propSel.options).some(o => o.value === saved.propVal)) {
+    propSel.value = saved.propVal;
+  } else {
+    const preferred = [
+      "dynamic:SGAS", "dynamic:SWAT", "dynamic:PRESSURE",
+      "static:PORO", "static:PERMX", "static:DEPTH", "static:DZ"
+    ];
+    for (const pref of preferred) {
+      if (Array.from(propSel.options).some(o => o.value === pref)) {
+        propSel.value = pref;
+        break;
+      }
     }
   }
 
   const stepSlider = document.getElementById("stepSlider");
   const maxStep = Math.max(0, c.timesteps.length - 1);
   stepSlider.max = String(maxStep);
-  state.currentStep = maxStep > 0 ? Math.min(maxStep, Math.ceil(maxStep * 0.6)) : 0;
+  if (saved && typeof saved.currentStep === "number") {
+    state.currentStep = Math.max(0, Math.min(maxStep, saved.currentStep));
+  } else {
+    state.currentStep = maxStep > 0 ? Math.min(maxStep, Math.ceil(maxStep * 0.6)) : 0;
+  }
   stepSlider.value = String(state.currentStep);
 
   if (c.has_3d) {
@@ -343,19 +428,65 @@ async function selectActiveCase(caseId) {
     const slI = document.getElementById("slIMax");
     const slJ = document.getElementById("slJMax");
     const slK = document.getElementById("slKFilter");
-    slI.max = String(grid.nx); slI.value = String(grid.nx);
-    slJ.max = String(grid.ny); slJ.value = String(grid.ny);
-    slK.max = String(grid.nz); slK.value = "0";
-    document.getElementById("lblIMax").textContent = String(grid.nx);
-    document.getElementById("lblJMax").textContent = String(grid.ny);
-    document.getElementById("lblKFilter").textContent = "All";
+    const slZ = document.getElementById("slZExag");
+    const slExp = document.getElementById("slExplode");
+    const slCut = document.getElementById("slCutMin");
 
-    const dxSpan = Math.max(1, grid.bounds.xmax - grid.bounds.xmin);
-    const dzSpan = Math.max(1, grid.bounds.zmax - grid.bounds.zmin);
-    const autoZ = Math.max(2, Math.min(40, Math.round((dxSpan / dzSpan) * 0.25)));
-    viewer3d.zExag = autoZ;
-    document.getElementById("slZExag").value = String(autoZ);
-    document.getElementById("lblZExag").textContent = `${autoZ}x`;
+    slI.max = String(grid.nx);
+    slJ.max = String(grid.ny);
+    slK.max = String(grid.nz);
+
+    if (saved) {
+      // Restore full saved 3D visualization state for this case!
+      viewer3d.colormap = saved.colormap || "turbo";
+      viewer3d.invertColors = !!saved.invertColors;
+      viewer3d.renderMode = saved.renderMode || "3d";
+      viewer3d.yaw = saved.yaw;
+      viewer3d.pitch = saved.pitch;
+      viewer3d.zoom = saved.zoom;
+      viewer3d.panX = saved.panX;
+      viewer3d.panY = saved.panY;
+      viewer3d.zExag = saved.zExag;
+      viewer3d.explodePct = saved.explodePct;
+      viewer3d.iMax = Math.min(grid.nx, saved.iMax || grid.nx);
+      viewer3d.jMax = Math.min(grid.ny, saved.jMax || grid.ny);
+      viewer3d.kFilter = Math.min(grid.nz, saved.kFilter || 0);
+      viewer3d.cutMinPct = saved.cutMinPct || 0;
+      viewer3d.wireframe = saved.wireframe !== undefined ? saved.wireframe : true;
+      viewer3d.showWells = saved.showWells !== undefined ? saved.showWells : true;
+      viewer3d.lockGlobalScale = saved.lockGlobalScale !== undefined ? saved.lockGlobalScale : true;
+    } else {
+      const dxSpan = Math.max(1, grid.bounds.xmax - grid.bounds.xmin);
+      const dzSpan = Math.max(1, grid.bounds.zmax - grid.bounds.zmin);
+      viewer3d.zExag = Math.max(2, Math.min(40, Math.round((dxSpan / dzSpan) * 0.25)));
+      viewer3d.explodePct = 0;
+      viewer3d.iMax = grid.nx;
+      viewer3d.jMax = grid.ny;
+      viewer3d.kFilter = 0;
+      viewer3d.cutMinPct = 0;
+      viewer3d.invertColors = false;
+    }
+
+    // Sync all 3D toolbar & slider DOM elements to viewer3d state
+    document.getElementById("cmapSelect").value = viewer3d.colormap;
+    document.getElementById("renderModeSelect").value = viewer3d.renderMode;
+    document.getElementById("chkWireframe").checked = viewer3d.wireframe;
+    document.getElementById("chkShowWells").checked = viewer3d.showWells;
+    document.getElementById("chkGlobalScale").checked = viewer3d.lockGlobalScale;
+    syncSwapColorButtons();
+
+    slI.value = String(viewer3d.iMax);
+    slJ.value = String(viewer3d.jMax);
+    slK.value = String(viewer3d.kFilter);
+    slZ.value = String(viewer3d.zExag);
+    slExp.value = String(viewer3d.explodePct);
+    slCut.value = String(viewer3d.cutMinPct);
+    document.getElementById("lblIMax").textContent = String(viewer3d.iMax);
+    document.getElementById("lblJMax").textContent = String(viewer3d.jMax);
+    document.getElementById("lblKFilter").textContent = viewer3d.kFilter === 0 ? "All" : `K=${viewer3d.kFilter}`;
+    document.getElementById("lblZExag").textContent = `${viewer3d.zExag}x`;
+    document.getElementById("lblExplode").textContent = `${viewer3d.explodePct}%`;
+    document.getElementById("lblCutMin").textContent = `${viewer3d.cutMinPct}%`;
 
     const wellBox = document.getElementById("wellList3d");
     if (grid.wells && grid.wells.length) {
@@ -371,6 +502,7 @@ async function selectActiveCase(caseId) {
     }
 
     await load3DProperty();
+    saveCurrent3DViewState();
   } else {
     state.currentGrid = null;
     viewer3d.grid = null;
@@ -745,6 +877,106 @@ function toggleAnimation() {
 }
 
 // =========================================================================
+// 3D Static PNG & Animated GIF Export
+// =========================================================================
+
+function export3DPng() {
+  const c = getActiveCase();
+  if (!c || !c.has_3d || !state.currentProp) {
+    setStatus("Select a 3D case to export PNG.", "err");
+    return;
+  }
+  const prop = state.currentPropName || "PROPERTY";
+  const stepText = document.getElementById("stepLabel")?.textContent || "";
+  const title = `${c.name} · ${prop}`;
+  const slug = `${c.name}_${prop}_step${state.currentStep}`.replace(/[^a-zA-Z0-9_-]+/g, "_");
+  viewer3d.exportPng(title, stepText, `${slug}.png`);
+  setStatus(`Exported 3D PNG: ${slug}.png`, "ok");
+}
+
+async function export3DGif() {
+  const c = getActiveCase();
+  if (!c || !c.has_3d || !state.currentProp) {
+    setStatus("Select a 3D case to export GIF.", "err");
+    return;
+  }
+  if (!window.SimpleGifEncoder) {
+    setStatus("GIF encoder not loaded.", "err");
+    return;
+  }
+  stopAnimation();
+
+  const btnGif = document.getElementById("btnExport3DGif");
+  if (btnGif) btnGif.disabled = true;
+
+  const selVal = document.getElementById("propSelect").value || "";
+  const isDynamic = selVal.startsWith("dynamic:") && c.timesteps.length > 1;
+  const prop = state.currentPropName || "PROPERTY";
+  const origStep = state.currentStep;
+  const origYaw = viewer3d.yaw;
+  const gifMaxW = 720;
+
+  try {
+    let encoder = null;
+    if (isDynamic) {
+      // Animate through every simulation timestep (exactly what Play button does)
+      const totalSteps = c.timesteps.length;
+      const stepStride = totalSteps > 45 ? Math.ceil(totalSteps / 40) : 1;
+      const frames = [];
+      for (let s = 0; s < totalSteps; s += stepStride) frames.push(s);
+      if (frames[frames.length - 1] !== totalSteps - 1) frames.push(totalSteps - 1);
+
+      for (let idx = 0; idx < frames.length; idx++) {
+        const s = frames[idx];
+        setStatus(`Encoding GIF frame ${idx + 1} / ${frames.length} (Step ${s})...`);
+        state.currentStep = s;
+        document.getElementById("stepSlider").value = String(s);
+        await load3DProperty();
+        await new Promise(r => requestAnimationFrame(r));
+
+        const stepText = document.getElementById("stepLabel")?.textContent || `Step ${s}`;
+        const frameCanvas = viewer3d.captureCompositeCanvas(`${c.name} · ${prop}`, stepText, gifMaxW);
+        if (!encoder) encoder = new window.SimpleGifEncoder(frameCanvas.width, frameCanvas.height, 360);
+        const rgba = frameCanvas.getContext("2d").getImageData(0, 0, frameCanvas.width, frameCanvas.height).data;
+        encoder.addFrameFromRgba(rgba, idx === frames.length - 1 ? 1100 : 360);
+      }
+
+      // Restore original timestep cleanly
+      state.currentStep = origStep;
+      document.getElementById("stepSlider").value = String(origStep);
+      await load3DProperty();
+    } else {
+      // Static property / EGRID-only model: export a smooth 24-frame 360° 3D turntable GIF!
+      const nFrames = 24;
+      for (let i = 0; i < nFrames; i++) {
+        setStatus(`Encoding 360° orbit GIF frame ${i + 1} / ${nFrames}...`);
+        viewer3d.yaw = origYaw + (i / nFrames) * Math.PI * 2;
+        await new Promise(r => requestAnimationFrame(r));
+        const frameCanvas = viewer3d.captureCompositeCanvas(`${c.name} · ${prop}`, "360° Turntable", gifMaxW);
+        if (!encoder) encoder = new window.SimpleGifEncoder(frameCanvas.width, frameCanvas.height, 110);
+        const rgba = frameCanvas.getContext("2d").getImageData(0, 0, frameCanvas.width, frameCanvas.height).data;
+        encoder.addFrameFromRgba(rgba, 110);
+      }
+      viewer3d.yaw = origYaw;
+      viewer3d.render();
+    }
+
+    const blob = encoder.finishBlob();
+    const slug = `${c.name}_${prop}_${isDynamic ? "animation" : "360"}`.replace(/[^a-zA-Z0-9_-]+/g, "_");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${slug}.gif`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    setStatus(`Exported 3D GIF: ${slug}.gif (${(blob.size / 1024).toFixed(0)} KB)`, "ok");
+  } catch (ex) {
+    setStatus(`GIF export failed: ${ex.message}`, "err");
+  } finally {
+    if (btnGif) btnGif.disabled = false;
+  }
+}
+
+// =========================================================================
 // Initialization
 // =========================================================================
 
@@ -796,69 +1028,88 @@ window.addEventListener("DOMContentLoaded", async () => {
     handleFileUpload(e.dataTransfer.files);
   });
 
-  document.getElementById("propSelect").addEventListener("change", load3DProperty);
+  document.getElementById("propSelect").addEventListener("change", async () => {
+    await load3DProperty();
+    saveCurrent3DViewState();
+  });
   document.getElementById("cmapSelect").addEventListener("change", e => {
     viewer3d.colormap = e.target.value;
     viewer3d.drawColorbar();
     viewer3d.render();
+    saveCurrent3DViewState();
   });
+  document.getElementById("btnSwapColors").addEventListener("click", toggleSwapColors);
+  document.getElementById("btnSwapColorsBar").addEventListener("click", toggleSwapColors);
   document.getElementById("renderModeSelect").addEventListener("change", e => {
     viewer3d.renderMode = e.target.value;
     viewer3d.render();
+    saveCurrent3DViewState();
   });
-  document.getElementById("btnResetCam").addEventListener("click", () => viewer3d.resetCamera());
-  document.getElementById("btnTopView").addEventListener("click", () => viewer3d.setPresetView("top"));
-  document.getElementById("btnIsoView").addEventListener("click", () => viewer3d.setPresetView("iso"));
+  document.getElementById("btnResetCam").addEventListener("click", () => { viewer3d.resetCamera(); saveCurrent3DViewState(); });
+  document.getElementById("btnTopView").addEventListener("click", () => { viewer3d.setPresetView("top"); saveCurrent3DViewState(); });
+  document.getElementById("btnIsoView").addEventListener("click", () => { viewer3d.setPresetView("iso"); saveCurrent3DViewState(); });
   document.getElementById("chkWireframe").addEventListener("change", e => {
     viewer3d.wireframe = e.target.checked;
     viewer3d.render();
+    saveCurrent3DViewState();
   });
   document.getElementById("chkShowWells").addEventListener("change", e => {
     viewer3d.showWells = e.target.checked;
     viewer3d.render();
+    saveCurrent3DViewState();
   });
   document.getElementById("chkGlobalScale").addEventListener("change", e => {
     viewer3d.lockGlobalScale = e.target.checked;
     viewer3d.drawColorbar();
     viewer3d.render();
+    saveCurrent3DViewState();
   });
 
   document.getElementById("stepSlider").addEventListener("input", async e => {
     stopAnimation();
     state.currentStep = parseInt(e.target.value, 10);
     await load3DProperty();
+    saveCurrent3DViewState();
   });
   document.getElementById("btnPlay").addEventListener("click", toggleAnimation);
+  document.getElementById("btnExport3DPng").addEventListener("click", export3DPng);
+  document.getElementById("btnExport3DGif").addEventListener("click", export3DGif);
 
   document.getElementById("slZExag").addEventListener("input", e => {
     viewer3d.zExag = parseFloat(e.target.value);
     document.getElementById("lblZExag").textContent = `${viewer3d.zExag}x`;
     viewer3d.render();
+    saveCurrent3DViewState();
   });
   document.getElementById("slExplode").addEventListener("input", e => {
     viewer3d.explodePct = parseFloat(e.target.value);
     document.getElementById("lblExplode").textContent = `${viewer3d.explodePct}%`;
     viewer3d.render();
+    saveCurrent3DViewState();
   });
   document.getElementById("slIMax").addEventListener("input", e => {
     viewer3d.iMax = parseInt(e.target.value, 10);
     document.getElementById("lblIMax").textContent = String(viewer3d.iMax);
     viewer3d.render();
+    saveCurrent3DViewState();
   });
   document.getElementById("slJMax").addEventListener("input", e => {
     viewer3d.jMax = parseInt(e.target.value, 10);
     document.getElementById("lblJMax").textContent = String(viewer3d.jMax);
     viewer3d.render();
+    saveCurrent3DViewState();
   });
   document.getElementById("slKFilter").addEventListener("input", e => {
     viewer3d.kFilter = parseInt(e.target.value, 10);
     document.getElementById("lblKFilter").textContent = viewer3d.kFilter === 0 ? "All" : `K=${viewer3d.kFilter}`;
     viewer3d.render();
+    saveCurrent3DViewState();
   });
   document.getElementById("slCutMin").addEventListener("input", e => {
     viewer3d.cutMinPct = parseFloat(e.target.value);
     document.getElementById("lblCutMin").textContent = `${viewer3d.cutMinPct}%`;
     viewer3d.render();
+    saveCurrent3DViewState();
   });
 
   document.querySelectorAll(".preset-btn").forEach(btn => {
