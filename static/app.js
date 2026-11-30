@@ -449,41 +449,24 @@ async function refresh2DStudio() {
   renderVectorPicker(summaries);
 }
 
-function renderVectorPicker(summaries) {
-  const filter = (document.getElementById("vecSearch").value || "").trim().toUpperCase();
-  const list = document.getElementById("vectorList");
-  const vecMap = new Map();
-  for (const s of summaries) {
-    for (const k of Object.keys(s.vectors || {})) {
-      if (k === "TIME") continue;
-      if (filter && !k.toUpperCase().includes(filter)) continue;
-      if (!vecMap.has(k)) vecMap.set(k, s.units[k] || "");
-    }
+function _populateVectorContainer(container, entries, totalCount, placeholderHint) {
+  const MAX_RENDER = 120;
+  const shown = entries.slice(0, MAX_RENDER);
+  container.innerHTML = "";
+
+  if (!shown.length) {
+    const empty = document.createElement("div");
+    empty.style.cssText = "font-size:11px;color:var(--muted);padding:8px 4px;";
+    empty.textContent = "No matching vectors.";
+    container.appendChild(empty);
+    return;
   }
 
-  // Prioritize Field (F*) -> Group (G*) -> Well (W*) -> Other so large 10k+ vector fields stay crisp
-  const rank = (k) => {
-    const ch = k[0];
-    if (ch === "F") return 0;
-    if (ch === "G") return 1;
-    if (ch === "W") return 2;
-    if (ch === "R") return 3;
-    return 4;
-  };
-  const allEntries = Array.from(vecMap.entries()).sort((a, b) => {
-    const ra = rank(a[0]), rb = rank(b[0]);
-    return ra !== rb ? ra - rb : a[0].localeCompare(b[0]);
-  });
-
-  const MAX_RENDER = 120;
-  const shown = allEntries.slice(0, MAX_RENDER);
-  list.innerHTML = "";
-
-  if (allEntries.length > MAX_RENDER) {
+  if (totalCount > MAX_RENDER) {
     const info = document.createElement("div");
-    info.style.cssText = "font-size:10.5px;color:var(--muted);padding:4px 4px 6px;border-bottom:1px solid var(--border);margin-bottom:4px;";
-    info.textContent = `Showing ${MAX_RENDER} of ${allEntries.length.toLocaleString()} vectors — type above to filter (e.g. FOPR, WBHP, well name)`;
-    list.appendChild(info);
+    info.style.cssText = "font-size:10px;color:var(--muted);padding:3px 4px 5px;border-bottom:1px solid var(--border);margin-bottom:3px;";
+    info.textContent = `Showing ${MAX_RENDER} of ${totalCount.toLocaleString()} — ${placeholderHint}`;
+    container.appendChild(info);
   }
 
   const frag = document.createDocumentFragment();
@@ -491,6 +474,7 @@ function renderVectorPicker(summaries) {
     const row = document.createElement("label");
     row.className = "vec-item";
     const checked = studio2d.customVectors.includes(k) ? "checked" : "";
+    // Keep compact abbreviations (FOPR, WBHP:PROD) in the search list as requested
     row.innerHTML = `
       <span><input type="checkbox" value="${k}" ${checked}/>${k}</span>
       <span style="font-size:10px;color:var(--muted);">${unit}</span>
@@ -509,7 +493,77 @@ function renderVectorPicker(summaries) {
     });
     frag.appendChild(row);
   }
-  list.appendChild(frag);
+  container.appendChild(frag);
+}
+
+function renderVectorPicker(summaries) {
+  const fieldFilter = (document.getElementById("fieldVecSearch")?.value || "").trim().toUpperCase();
+  const wellFilter = (document.getElementById("wellVecSearch")?.value || "").trim().toUpperCase();
+  const wellSel = document.getElementById("wellFilterSelect");
+  const prevSelectedWell = wellSel ? wellSel.value : "";
+
+  const fieldMap = new Map();
+  const wellMap = new Map();
+  const wellNames = new Set();
+  let otherCount = 0;
+
+  for (const s of summaries) {
+    for (const k of Object.keys(s.vectors || {})) {
+      if (k === "TIME") continue;
+      const unit = (s.units && s.units[k]) || "";
+      const colonIdx = k.indexOf(":");
+      const base = colonIdx >= 0 ? k.slice(0, colonIdx) : k;
+      const entity = colonIdx >= 0 ? k.slice(colonIdx + 1) : "";
+
+      // Separate Well vectors (W* or well-named colon vectors) vs Field vectors (F* / global)
+      if (base.startsWith("W") && entity) {
+        wellNames.add(entity);
+        if (!wellMap.has(k)) wellMap.set(k, { unit, well: entity });
+      } else if (base.startsWith("F") || (!entity && !base.startsWith("R") && !base.startsWith("B") && !base.startsWith("C"))) {
+        if (!fieldMap.has(k)) fieldMap.set(k, unit);
+      } else {
+        // Group / Region / Block vectors also searchable in Field panel if explicitly filtered, or counted cleanly
+        otherCount++;
+        if (fieldFilter && k.toUpperCase().includes(fieldFilter) && !fieldMap.has(k)) {
+          fieldMap.set(k, unit);
+        }
+      }
+    }
+  }
+
+  // Update Well selector dropdown preserving user's choice
+  if (wellSel) {
+    const sortedWells = Array.from(wellNames).sort();
+    wellSel.innerHTML = `<option value="">All Wells (${sortedWells.length})</option>` +
+      sortedWells.map(w => `<option value="${w}">${w}</option>`).join("");
+    if (prevSelectedWell && wellNames.has(prevSelectedWell)) wellSel.value = prevSelectedWell;
+  }
+  const activeWell = wellSel ? wellSel.value : "";
+
+  const fieldEntries = Array.from(fieldMap.entries())
+    .filter(([k]) => !fieldFilter || k.toUpperCase().includes(fieldFilter))
+    .sort((a, b) => a[0].localeCompare(b[0]));
+
+  const wellEntries = Array.from(wellMap.entries())
+    .filter(([k, info]) => {
+      if (activeWell && info.well !== activeWell) return false;
+      if (wellFilter && !k.toUpperCase().includes(wellFilter)) return false;
+      return true;
+    })
+    .map(([k, info]) => [k, info.unit])
+    .sort((a, b) => a[0].localeCompare(b[0]));
+
+  const fCntEl = document.getElementById("fieldVecCount");
+  const wCntEl = document.getElementById("wellVecCount");
+  const oBadge = document.getElementById("otherVecBadge");
+  if (fCntEl) fCntEl.textContent = String(fieldEntries.length);
+  if (wCntEl) wCntEl.textContent = String(wellEntries.length);
+  if (oBadge) oBadge.textContent = otherCount > 0 ? `+${otherCount.toLocaleString()} G/R` : "";
+
+  const fieldList = document.getElementById("fieldVectorList");
+  const wellList = document.getElementById("wellVectorList");
+  if (fieldList) _populateVectorContainer(fieldList, fieldEntries, fieldEntries.length, "type to filter field");
+  if (wellList) _populateVectorContainer(wellList, wellEntries, wellEntries.length, "pick a well or type to filter");
 }
 
 function highlightPresetBtn(name) {
@@ -818,14 +872,27 @@ window.addEventListener("DOMContentLoaded", async () => {
     studio2d.xUnit = e.target.value;
     studio2d.render();
   });
+  document.getElementById("customLayoutSelect").addEventListener("change", e => {
+    studio2d.customLayout = e.target.value;
+    studio2d.render();
+  });
   document.getElementById("chkLogY").addEventListener("change", e => {
     studio2d.logY = e.target.checked;
     studio2d.render();
   });
-  document.getElementById("vecSearch").addEventListener("input", () => {
+  const refreshPickers = () => {
     const summaries = Array.from(state.selected2DCaseIds).map(id => state.summaryCache[id]).filter(Boolean);
     renderVectorPicker(summaries);
+  };
+  document.getElementById("fieldVecSearch").addEventListener("input", refreshPickers);
+  document.getElementById("wellVecSearch").addEventListener("input", refreshPickers);
+  document.getElementById("wellFilterSelect").addEventListener("change", refreshPickers);
+  document.getElementById("btnClearCustom").addEventListener("click", () => {
+    studio2d.customVectors = [];
+    refreshPickers();
+    studio2d.render();
   });
+  document.getElementById("btnExportPng").addEventListener("click", () => studio2d.exportPng());
   document.getElementById("btnExportCsv").addEventListener("click", () => studio2d.exportCsv());
   document.getElementById("btnExportSvg").addEventListener("click", () => studio2d.exportSvg());
 

@@ -169,14 +169,20 @@
               <button class="btn btn-sm preset-btn" data-preset="cumulatives">Cumulatives</button>
               <button class="btn btn-sm preset-btn" data-preset="custom">Custom Selection</button>
             </div>
-            <div class="row">
+            <div class="row" style="flex-wrap:wrap;">
               <select id="xUnitSelect" style="width:95px;">
                 <option value="years">X: Years</option>
                 <option value="days">X: Days</option>
               </select>
+              <select id="customLayoutSelect" style="width:145px;" title="How multiple custom curves are arranged">
+                <option value="auto">Layout: Auto Split</option>
+                <option value="split">Split Horizontally</option>
+                <option value="overlay">Overlay on 1 Graph</option>
+              </select>
               <label style="font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:4px;">
                 <input id="chkLogY" type="checkbox" /> Log Y
               </label>
+              <button id="btnExportPng" class="btn btn-sm btn-primary">Export PNG</button>
               <button id="btnExportCsv" class="btn btn-sm">Export CSV</button>
               <button id="btnExportSvg" class="btn btn-sm">Export SVG</button>
             </div>
@@ -185,12 +191,47 @@
           <div id="chartReadout" class="readout-bar">Hover any 2D curve to inspect exact values across all overlaid cases.</div>
 
           <div class="grid-2d">
-            <div class="panel" style="display:flex;flex-direction:column;">
-              <div class="panel-title">Summary Vectors</div>
-              <input id="vecSearch" type="text" placeholder="Filter (e.g. WBHP, WOPR, FPR)..." />
-              <div id="vectorList" class="vector-list"></div>
+            <div class="vectors-sidebar">
+              <!-- Field Vectors List -->
+              <div class="panel vector-panel">
+                <div class="row-between" style="margin-bottom:6px;">
+                  <div class="panel-title" style="margin:0;">Field Vectors (<span id="fieldVecCount">0</span>)</div>
+                  <button id="btnClearCustom" class="btn btn-sm" style="padding:2px 6px;font-size:10px;" title="Clear all checked custom vectors">Clear</button>
+                </div>
+                <input id="fieldVecSearch" type="text" placeholder="Filter field (e.g. FOPR, FPR, FWCT)..." />
+                <div id="fieldVectorList" class="vector-list"></div>
+              </div>
+
+              <!-- Well Vectors List -->
+              <div class="panel vector-panel">
+                <div class="row-between" style="margin-bottom:6px;">
+                  <div class="panel-title" style="margin:0;">Well Vectors (<span id="wellVecCount">0</span>)</div>
+                  <span id="otherVecBadge" style="font-size:10px;color:var(--muted);"></span>
+                </div>
+                <select id="wellFilterSelect" style="margin-bottom:5px;">
+                  <option value="">All Wells</option>
+                </select>
+                <input id="wellVecSearch" type="text" placeholder="Filter well (e.g. WBHP, WOPR, WWCT)..." />
+                <div id="wellVectorList" class="vector-list"></div>
+              </div>
             </div>
             <div id="chartsContainer" class="charts-grid"></div>
+          </div>
+
+          <!-- Enlarged Single-Graph Lightbox Modal -->
+          <div id="chartModal" class="chart-modal" style="display:none;">
+            <div class="chart-modal-card">
+              <div class="row-between" style="margin-bottom:8px;">
+                <div id="chartModalTitle" style="font-weight:700;font-size:14px;">Expanded Graph</div>
+                <div class="row">
+                  <button id="btnModalExportPng" class="btn btn-sm btn-primary">Export PNG</button>
+                  <button id="btnModalExportSvg" class="btn btn-sm">Export SVG</button>
+                  <button id="btnModalClose" class="btn btn-sm">Close</button>
+                </div>
+              </div>
+              <div id="chartModalReadout" class="readout-bar" style="margin-bottom:8px;">Hover curve to inspect exact values.</div>
+              <div id="chartModalBody" class="chart-modal-body"></div>
+            </div>
           </div>
         </section>
 

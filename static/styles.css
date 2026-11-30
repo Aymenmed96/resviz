@@ -304,19 +304,34 @@ input[type="text"]:focus, select:focus { border-color: var(--accent); }
 /* 2D Curves View */
 .grid-2d {
   display: grid;
-  grid-template-columns: 250px 1fr;
+  grid-template-columns: 270px 1fr;
   gap: 12px;
   flex: 1;
-  min-height: 520px;
+  min-height: 540px;
+}
+
+.vectors-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.vector-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 220px;
 }
 
 .vector-list {
-  max-height: 390px;
+  flex: 1;
+  max-height: 245px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin-top: 8px;
+  gap: 3px;
+  margin-top: 6px;
 }
 .vec-item {
   display: flex;
@@ -333,17 +348,75 @@ input[type="text"]:focus, select:focus { border-color: var(--accent); }
 .charts-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 12px;
+  align-content: start;
 }
-.charts-grid.single { grid-template-columns: 1fr; }
+.charts-grid.single,
+.charts-grid.horizontal {
+  grid-template-columns: 1fr;
+}
 
 .chart-card {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 10px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
+  gap: 4px;
+}
+
+.chart-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chart-card-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chart-card-actions {
+  display: flex;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.chart-card-actions .btn {
+  padding: 2px 7px;
+  font-size: 10.5px;
+}
+
+/* Expanded Full-Screen Single Chart Modal */
+.chart-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(2, 6, 23, 0.78);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.chart-modal-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px 18px;
+  width: min(1260px, 95vw);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+}
+.chart-modal-body {
+  flex: 1;
+  min-height: 440px;
+  overflow: auto;
 }
 
 .readout-bar {
