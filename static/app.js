@@ -119,15 +119,15 @@ async function detectRuntimeMode() {
 // =========================================================================
 
 async function fetchCasesList() {
-  if (state.staticMode) {
-    return Object.values(state.localCases).map(x => x.meta);
-  }
+  const localMetas = Object.values(state.localCases).map(x => x.meta);
+  if (state.staticMode) return localMetas;
   const data = await apiJson("/api/cases");
-  return data.cases || [];
+  return [...(data.cases || []), ...localMetas];
 }
 
 async function fetchGrid(caseId) {
-  if (state.staticMode) return state.localCases[caseId]?.gridPayload || null;
+  if (state.localCases[caseId]) return state.localCases[caseId].gridPayload || null;
+  if (state.staticMode) return null;
   const grid = await apiJson(`/api/case/${encodeURIComponent(caseId)}/grid`);
   if (grid && grid.is_corner_point) {
     try {
@@ -148,9 +148,8 @@ async function fetchGrid(caseId) {
 }
 
 async function fetchProperty(caseId, propName, kind, stepIdx) {
-  if (state.staticMode) {
+  if (state.localCases[caseId]) {
     const lc = state.localCases[caseId];
-    if (!lc) throw new Error("Case not found");
     let vals = null, time_days = null, gmin = Infinity, gmax = -Infinity;
     if ((kind === "static" || kind === "auto") && lc.staticProps[propName]) {
       vals = lc.staticProps[propName];
@@ -191,20 +190,23 @@ async function fetchProperty(caseId, propName, kind, stepIdx) {
 }
 
 async function fetchSummary(caseId) {
-  if (state.staticMode) return state.localCases[caseId]?.summaryPayload || null;
+  if (state.localCases[caseId]) return state.localCases[caseId].summaryPayload || null;
+  if (state.staticMode) return null;
   return await apiJson(`/api/case/${encodeURIComponent(caseId)}/summary`);
 }
 
 async function fetchLogs(caseId) {
-  if (state.staticMode) return { logs: state.localCases[caseId]?.logs || {} };
+  if (state.localCases[caseId]) return { logs: state.localCases[caseId].logs || {} };
+  if (state.staticMode) return { logs: {} };
   return await apiJson(`/api/case/${encodeURIComponent(caseId)}/logs`);
 }
 
 async function deleteCase(caseId) {
-  if (state.staticMode) {
+  if (state.localCases[caseId]) {
     delete state.localCases[caseId];
     return;
   }
+  if (state.staticMode) return;
   await apiJson(`/api/case/${encodeURIComponent(caseId)}`, { method: "DELETE" });
 }
 
@@ -459,8 +461,33 @@ function renderVectorPicker(summaries) {
     }
   }
 
+  // Prioritize Field (F*) -> Group (G*) -> Well (W*) -> Other so large 10k+ vector fields stay crisp
+  const rank = (k) => {
+    const ch = k[0];
+    if (ch === "F") return 0;
+    if (ch === "G") return 1;
+    if (ch === "W") return 2;
+    if (ch === "R") return 3;
+    return 4;
+  };
+  const allEntries = Array.from(vecMap.entries()).sort((a, b) => {
+    const ra = rank(a[0]), rb = rank(b[0]);
+    return ra !== rb ? ra - rb : a[0].localeCompare(b[0]);
+  });
+
+  const MAX_RENDER = 120;
+  const shown = allEntries.slice(0, MAX_RENDER);
   list.innerHTML = "";
-  for (const [k, unit] of Array.from(vecMap.entries()).sort()) {
+
+  if (allEntries.length > MAX_RENDER) {
+    const info = document.createElement("div");
+    info.style.cssText = "font-size:10.5px;color:var(--muted);padding:4px 4px 6px;border-bottom:1px solid var(--border);margin-bottom:4px;";
+    info.textContent = `Showing ${MAX_RENDER} of ${allEntries.length.toLocaleString()} vectors — type above to filter (e.g. FOPR, WBHP, well name)`;
+    list.appendChild(info);
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const [k, unit] of shown) {
     const row = document.createElement("label");
     row.className = "vec-item";
     const checked = studio2d.customVectors.includes(k) ? "checked" : "";
@@ -480,8 +507,9 @@ function renderVectorPicker(summaries) {
       }
       studio2d.render();
     });
-    list.appendChild(row);
+    frag.appendChild(row);
   }
+  list.appendChild(frag);
 }
 
 function highlightPresetBtn(name) {
@@ -550,20 +578,28 @@ async function handleFolderImport() {
 async function handleFileUpload(fileList) {
   if (!fileList || !fileList.length) return;
   const recognizedRe = /\.(egrid|grid|init|unrst|rst|x\d{4}|smspec|unsmry|smry|rsm|csv|prt|msg|data|inc|sch|wel|grdecl)$/i;
-  const files = Array.from(fileList).filter(f => recognizedRe.test(f.name));
+  // Filter out parallel MPI rank log files (e.g. CASE.2.MSG .. CASE.12.MSG)
+  const mpiMsgRe = /\.\d+\.msg$/i;
+  const files = Array.from(fileList).filter(f => recognizedRe.test(f.name) && !mpiMsgRe.test(f.name));
   if (!files.length) {
     setStatus("No recognized ECLIPSE/INTERSECT files selected.", "err");
     return;
   }
 
-  setStatus(`Parsing ${files.length} file(s)...`);
+  const totalBytes = files.reduce((acc, f) => acc + (f.size || 0), 0);
+  const useClientSide = state.staticMode || totalBytes > 20 * 1024 * 1024;
+  setStatus(`Reading ${files.length} file(s) (${(totalBytes / (1024 * 1024)).toFixed(1)} MB)...`);
   try {
-    if (state.staticMode) {
+    if (useClientSide) {
       // Group binary/output files by stem; share deck/include files (.DATA/.INC/.SCH/.WEL)
-      // so wells defined in differently named schedule/deck files attach to the matching 3D model
       const sharedDeckFiles = [];
       const groups = new Map();
       for (const f of files) {
+        // Yield briefly so the status bar paints during huge 200+ MB field loads
+        if (f.size > 10 * 1024 * 1024) {
+          setStatus(`Reading ${f.name} (${(f.size / (1024 * 1024)).toFixed(1)} MB)...`);
+          await new Promise(r => setTimeout(r, 0));
+        }
         const buf = await f.arrayBuffer();
         if (/\.(inc|sch|wel|grdecl)$/i.test(f.name)) {
           sharedDeckFiles.push({ name: f.name, buffer: buf });
@@ -579,6 +615,8 @@ async function handleFileUpload(fileList) {
       let firstId = null;
       let count = 0;
       for (const [stem, items] of groups.entries()) {
+        setStatus(`Parsing ${stem}...`);
+        await new Promise(r => setTimeout(r, 0));
         const cid = `${stem}_${Math.random().toString(36).slice(2, 8)}`;
         const seenNames = new Set(items.map(it => it.name));
         const extra = sharedDeckFiles.filter(sf => !seenNames.has(sf.name));

@@ -14,8 +14,10 @@
   const KNOWN_STATIC = new Set([
     "PORO", "PORV", "PERMX", "PERMY", "PERMZ", "DX", "DY", "DZ", "DEPTH",
     "NTG", "TRANX", "TRANY", "TRANZ", "MULTX", "MULTY", "MULTZ",
-    "FIPNUM", "SATNUM", "PVTNUM", "EQLNUM", "ROCKNUM", "ACTNUM"
+    "FIPNUM", "SATNUM", "PVTNUM", "EQLNUM", "ROCKNUM", "ACTNUM",
+    "SIGMAV", "SWATINIT", "TOPS", "MINPVV"
   ]);
+  const DUAL_FRAC_PROPS = new Set(["PORO", "PORV", "PERMX", "PERMY", "PERMZ", "NTG", "TRANX", "TRANY", "TRANZ"]);
   const KNOWN_DYNAMIC = new Set([
     "PRESSURE", "SWAT", "SOIL", "SGAS", "RS", "RV", "PBUB", "TEMP"
   ]);
@@ -26,7 +28,7 @@
     return s;
   }
 
-  function decodeEclBinary(arrayBuffer) {
+  function decodeEclBinary(arrayBuffer, wantedSet = null) {
     const bytes = new Uint8Array(arrayBuffer);
     if (bytes.length < 24) return [];
     const view = new DataView(arrayBuffer);
@@ -73,7 +75,23 @@
       }
 
       if (baseType === "MESS" || count <= 0) {
-        records.push({ keyword: kw, dtype, values: [] });
+        if (!wantedSet || wantedSet.has(kw)) records.push({ keyword: kw, dtype, values: [] });
+        continue;
+      }
+
+      // Fast-skip unwanted records without allocating any memory (huge win on 190MB+ .INIT files!)
+      const skip = wantedSet && !wantedSet.has(kw);
+      if (skip) {
+        let remaining = count;
+        while (remaining > 0 && pos + 4 <= total) {
+          const blkLen = view.getInt32(pos, littleEndian);
+          pos += 4;
+          if (blkLen <= 0 || pos + blkLen + 4 > total) {
+            throw new Error(`Truncated data block in ${kw}`);
+          }
+          pos += blkLen + 4;
+          remaining -= Math.floor(blkLen / elemSize);
+        }
         continue;
       }
 
@@ -126,20 +144,51 @@
   }
 
   function expandActiveToFull(values, actnum, ncells) {
-    if (values.length === ncells) return values.map(v => Number(v));
+    if (values.length === ncells) {
+      return values instanceof Float32Array ? values : Float32Array.from(values);
+    }
     let nAct = 0;
     for (let i = 0; i < actnum.length; i++) if (actnum[i]) nAct++;
     if (values.length === nAct && actnum.length === ncells) {
-      const full = new Array(ncells).fill(null);
+      const full = new Float32Array(ncells);
+      full.fill(NaN);
       let ai = 0;
       for (let i = 0; i < ncells; i++) {
-        if (actnum[i]) full[i] = Number(values[ai++]);
+        if (actnum[i]) full[i] = values[ai++];
       }
       return full;
     }
-    const out = values.slice(0, ncells).map(v => Number(v));
-    while (out.length < ncells) out.push(null);
+    const out = new Float32Array(ncells);
+    out.fill(NaN);
+    const lim = Math.min(ncells, values.length);
+    for (let i = 0; i < lim; i++) out[i] = values[i];
     return out;
+  }
+
+  /**
+   * Expand Dual-Porosity / Dual-Permeability .INIT active array (packed by PORV > 0 over 2*ncells)
+   * into Matrix Float32Array(ncells) and optional Fracture Float32Array(ncells).
+   */
+  function expandDualPermFromPorv(values, porv, ncells, wantFrac) {
+    const mat = new Float32Array(ncells);
+    mat.fill(NaN);
+    const frac = wantFrac ? new Float32Array(ncells) : null;
+    if (frac) frac.fill(NaN);
+
+    let ai = 0;
+    const vLen = values.length;
+    for (let i = 0; i < ncells && ai < vLen; i++) {
+      if (porv[i] > 0) mat[i] = values[ai++];
+    }
+    if (porv.length >= 2 * ncells) {
+      for (let i = 0; i < ncells && ai < vLen; i++) {
+        if (porv[ncells + i] > 0) {
+          const val = values[ai++];
+          if (frac) frac[i] = val;
+        }
+      }
+    }
+    return { mat, frac };
   }
 
   function computeGeometryFromEgrid(nx, ny, nz, coord, zcorn) {
@@ -522,13 +571,16 @@
       if (/^\.x\d{4}$/.test(ext)) stepRst.push({ name: fname, buffer: item.buffer });
       else if (ext === ".grdecl") grdeclBuffers.push({ name: fname, buffer: item.buffer });
       else byExt[ext] = { name: fname, buffer: item.buffer };
-      if (/\.(data|inc|sch|wel|prt|msg|smry|rsm|csv)$/i.test(fname)) {
+      if (/\.(prt|msg)$/i.test(fname)) {
+        // Only decode the first 200 KB of huge field .PRT/.MSG logs
+        textByName[fname] = decoder.decode(item.buffer.slice(0, 200000));
+      } else if (/\.(data|inc|sch|wel|smry|rsm|csv)$/i.test(fname)) {
         textByName[fname] = decoder.decode(item.buffer);
       }
     }
 
     let nx = 0, ny = 0, nz = 0, unitSystem = "METRIC";
-    let actnum = [], coord = null, zcorn = null;
+    let actnum = new Uint8Array(0), coord = null, zcorn = null;
     const staticProps = {};
     const dynamicSteps = [];
     let wells3d = [];
@@ -537,26 +589,35 @@
     const logs = {};
     let sourceFormat = "ECLIPSE/INTERSECT Binary";
 
-    // 1. Grid (.EGRID / .GRID)
+    // 1. Grid (.EGRID / .GRID) — selective decode skips huge NNC arrays if unused
     const gridItem = byExt[".egrid"] || byExt[".grid"];
+    const egridWant = new Set(["GRIDUNIT", "GRIDHEAD", "COORD", "ZCORN", "ACTNUM"]);
     if (gridItem) {
-      for (const r of decodeEclBinary(gridItem.buffer)) {
+      for (const r of decodeEclBinary(gridItem.buffer, egridWant)) {
         if (r.keyword === "GRIDUNIT" && r.values.length) {
           unitSystem = /FEET|FT/i.test(String(r.values[0])) ? "FIELD" : "METRIC";
         } else if (r.keyword === "GRIDHEAD" && r.values.length >= 4) {
           nx = r.values[1]; ny = r.values[2]; nz = r.values[3];
         } else if (r.keyword === "COORD") coord = r.values;
         else if (r.keyword === "ZCORN") zcorn = r.values;
-        else if (r.keyword === "ACTNUM") actnum = r.values;
+        else if (r.keyword === "ACTNUM") {
+          actnum = new Uint8Array(r.values.length);
+          for (let i = 0; i < r.values.length; i++) actnum[i] = r.values[i] > 0 ? Math.min(255, r.values[i]) : 0;
+        }
       }
     }
 
-    // 2. Init (.INIT)
+    // 2. Init (.INIT) — selective decode + Dual-Porosity / Dual-Perm PORV mask support
+    let initPorvMask = null;
     if (byExt[".init"]) {
+      const initWant = new Set(["INTEHEAD", ...KNOWN_STATIC]);
       const rawInit = {};
-      for (const r of decodeEclBinary(byExt[".init"].buffer)) {
+      let initNz = 0, initNactive = 0;
+      for (const r of decodeEclBinary(byExt[".init"].buffer, initWant)) {
         if (r.keyword === "INTEHEAD" && r.values.length >= 12) {
           if (!nx) { nx = r.values[8]; ny = r.values[9]; nz = r.values[10]; }
+          initNz = r.values[10];
+          initNactive = r.values[11];
           if (r.values[2] === 2) unitSystem = "FIELD";
           else if (r.values[2] === 1) unitSystem = "METRIC";
         } else if ((r.dtype === "REAL" || r.dtype === "DOUB" || r.dtype === "INTE") && KNOWN_STATIC.has(r.keyword)) {
@@ -565,9 +626,38 @@
       }
       const ncells = nx * ny * nz;
       if (ncells > 0) {
-        if (!actnum.length) actnum = new Array(ncells).fill(1);
-        for (const [k, v] of Object.entries(rawInit)) {
-          staticProps[k] = expandActiveToFull(v, actnum, ncells);
+        if (!actnum.length) { actnum = new Uint8Array(ncells); actnum.fill(1); }
+        const porv = rawInit.PORV;
+        const isDualPerm = !!(porv && porv.length === 2 * ncells && initNz === 2 * nz);
+        if (isDualPerm) {
+          sourceFormat = "ECLIPSE Dual-Perm Binary";
+          initPorvMask = porv;
+          // Store Matrix & Fracture PORV directly
+          staticProps.PORV = porv instanceof Float32Array ? porv.subarray(0, ncells) : Float32Array.from(porv.slice(0, ncells));
+          staticProps.PORV_FRAC = porv instanceof Float32Array ? porv.subarray(ncells, 2 * ncells) : Float32Array.from(porv.slice(ncells, 2 * ncells));
+          for (const [k, v] of Object.entries(rawInit)) {
+            if (k === "PORV") continue;
+            if (v.length === initNactive || v.length > ncells) {
+              const { mat, frac } = expandDualPermFromPorv(v, porv, ncells, DUAL_FRAC_PROPS.has(k));
+              staticProps[k] = mat;
+              if (frac) staticProps[`${k}_FRAC`] = frac;
+            } else {
+              staticProps[k] = expandActiveToFull(v, actnum, ncells);
+            }
+          }
+        } else if (porv && porv.length === ncells) {
+          // Single-porosity: PORV > 0 is the exact active mask in ECLIPSE .INIT
+          const porvAct = new Uint8Array(ncells);
+          let nPorvAct = 0;
+          for (let i = 0; i < ncells; i++) if (porv[i] > 0) { porvAct[i] = 1; nPorvAct++; }
+          const maskToUse = (initNactive === nPorvAct) ? porvAct : actnum;
+          for (const [k, v] of Object.entries(rawInit)) {
+            staticProps[k] = expandActiveToFull(v, maskToUse, ncells);
+          }
+        } else {
+          for (const [k, v] of Object.entries(rawInit)) {
+            staticProps[k] = expandActiveToFull(v, actnum, ncells);
+          }
         }
       }
     }
@@ -673,25 +763,54 @@
     if (allRstRecs.length) wells3d = extractWellsFromRestart(allRstRecs, nx, ny, nz);
     if (!wells3d.length && ncells > 0) wells3d = extractWellsFromTextFiles(textByName, nx, ny, nz);
 
-    // 4. Summary (.SMSPEC + .UNSMRY or ASCII .SMRY/.RSM/.CSV)
+    // 4. Summary (.SMSPEC + .UNSMRY or ASCII .SMRY/.RSM/.CSV) — handles 18,000+ field vectors fast!
     if (byExt[".smspec"] && byExt[".unsmry"]) {
+      const specWant = new Set(["KEYWORDS", "WGNAMES", "NUMS", "UNITS"]);
       const spec = {};
-      for (const r of decodeEclBinary(byExt[".smspec"].buffer)) spec[r.keyword] = r.values;
+      for (const r of decodeEclBinary(byExt[".smspec"].buffer, specWant)) spec[r.keyword] = r.values;
       const kws = spec.KEYWORDS || [];
       const wgs = spec.WGNAMES || [];
+      const nums = spec.NUMS || [];
       const uls = spec.UNITS || [];
-      const keys = kws.map((kw, idx) => {
-        const wg = wgs[idx] || ":+:+:+:+";
-        const key = (wg && wg !== ":+:+:+:+") ? `${kw}:${wg}` : kw;
-        summaryVectors[key] = [];
+
+      const unsmryWant = new Set(["PARAMS"]);
+      const paramRecs = decodeEclBinary(byExt[".unsmry"].buffer, unsmryWant);
+      const nSteps = paramRecs.length;
+
+      // On huge field models (> 3,000 summary vectors), prioritize Field/Group/Well/Region/Time vectors
+      // (skipping 10,000+ per-completion C* duplicates unless total <= 3,000) to keep memory & UI snappy.
+      const largeSummary = kws.length > 3000;
+      const keptIndices = [];
+      const keptKeys = [];
+      const seenKeys = new Set();
+
+      for (let idx = 0; idx < kws.length; idx++) {
+        const kw = String(kws[idx] || "").trim();
+        if (!kw) continue;
+        if (largeSummary && kw.startsWith("C") && kw !== "CPU") continue;
+        const wg = String(wgs[idx] || "").trim();
+        const num = nums[idx] || 0;
+        let key = kw;
+        if (wg && wg !== ":+:+:+:+" && !(kw.startsWith("F") && wg.toUpperCase() === "FIELD")) {
+          key = (kw.startsWith("C") && num > 0) ? `${kw}:${wg}:${num}` : `${kw}:${wg}`;
+        } else if (num > 0 && !kw.startsWith("F") && kw !== "TIME" && kw !== "YEARS") {
+          key = `${kw}:${num}`;
+        }
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        keptIndices.push(idx);
+        keptKeys.push(key);
+        summaryVectors[key] = new Float32Array(nSteps);
         summaryUnits[key] = String(uls[idx] || "").trim();
-        return key;
-      });
-      for (const r of decodeEclBinary(byExt[".unsmry"].buffer)) {
-        if (r.keyword === "PARAMS") {
-          for (let i = 0; i < Math.min(keys.length, r.values.length); i++) {
-            summaryVectors[keys[i]].push(Number(r.values[i]));
-          }
+      }
+
+      const nKept = keptIndices.length;
+      for (let s = 0; s < nSteps; s++) {
+        const vals = paramRecs[s].values;
+        const vLen = vals.length;
+        for (let m = 0; m < nKept; m++) {
+          const col = keptIndices[m];
+          if (col < vLen) summaryVectors[keptKeys[m]][s] = vals[col];
         }
       }
     } else {
@@ -723,7 +842,7 @@
       has_3d: has3d,
       has_2d: has2d,
       unit_system: unitSystem,
-      grid: { nx, ny, nz, ncells, nactive: actnum.filter(Boolean).length },
+      grid: { nx, ny, nz, ncells, nactive: actnum.reduce((acc, v) => acc + (v ? 1 : 0), 0) },
       static_properties: Object.keys(staticProps).sort(),
       dynamic_properties: dynNames,
       timesteps: dynamicSteps.map(s => ({ seqnum: s.seqnum, time_days: Math.round(s.time_days * 1000) / 1000 })),

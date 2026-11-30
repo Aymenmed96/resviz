@@ -59,20 +59,22 @@ class CurvesStudio2D {
 
     if (this.preset === "overview") {
       const panels = [];
-      const injBhp = this._findMatching([/^WBHP:.*INJ/i]);
-      const prodBhp = this._findMatching([/^WBHP:.*PROD/i]);
-      const allBhp = this._findMatching([/^WBHP:/, /^FPR$/]);
-      const oilRates = this._findMatching([/^WOPR:.*PROD/i, /^FOPR$/]);
-      const ratios = this._findMatching([/^WGOR:.*PROD/i, /^FGOR$/, /^WWCT:.*PROD/i, /^FWCT$/]);
+      const injBhp = this._findMatching([/^WBHP:.*INJ/i]).slice(0, 6);
+      const prodBhp = this._findMatching([/^WBHP:.*PROD/i]).slice(0, 6);
+      const allBhp = this._findMatching([/^FPR$/, /^WBHP:/]).slice(0, 6);
+      const oilRates = this._findMatching([/^FOPR$/, /^FOPRH$/, /^WOPR:.*PROD/i, /^WOPR:/]).slice(0, 4);
+      const waterRates = this._findMatching([/^FWPR$/, /^FWPRH$/, /^FWIR$/]).slice(0, 4);
+      const ratios = this._findMatching([/^FWCT$/, /^FWCTH$/, /^FGOR$/, /^WGOR:.*PROD/i, /^WWCT:.*PROD/i]).slice(0, 4);
       const fpr = this._findMatching([/^FPR$/]);
 
       if (injBhp.length) panels.push({ title: "Injector BHP", vectors: injBhp });
       if (prodBhp.length) panels.push({ title: "Producer BHP", vectors: prodBhp });
       if (!injBhp.length && !prodBhp.length && allBhp.length) {
-        panels.push({ title: "Pressures (WBHP / FPR)", vectors: allBhp.slice(0, 4) });
+        panels.push({ title: "Field & Well Pressures", vectors: allBhp });
       }
-      if (oilRates.length) panels.push({ title: "Oil Production Rate", vectors: oilRates.slice(0, 2) });
-      if (ratios.length) panels.push({ title: "Producing GOR / Water Cut", vectors: ratios.slice(0, 2) });
+      if (oilRates.length) panels.push({ title: "Oil Production Rate", vectors: oilRates });
+      if (ratios.length) panels.push({ title: "Water Cut / Producing GOR", vectors: ratios });
+      if (panels.length < 4 && waterRates.length) panels.push({ title: "Water Production / Injection Rate", vectors: waterRates });
       if (panels.length < 4 && fpr.length) panels.push({ title: "Field Average Pressure (FPR)", vectors: fpr });
       if (!panels.length) {
         const first = this._allAvailableVectors().slice(0, 4);
@@ -83,31 +85,31 @@ class CurvesStudio2D {
 
     if (this.preset === "pressures") {
       return [
-        { title: "Well Bottom-Hole Pressures (WBHP)", vectors: this._findMatching([/^WBHP:/]) },
-        { title: "Field Average Pressure (FPR)", vectors: this._findMatching([/^FPR$/]) }
+        { title: "Field Average Pressure (FPR)", vectors: this._findMatching([/^FPR$/]) },
+        { title: "Well Bottom-Hole Pressures (WBHP — first 8)", vectors: this._findMatching([/^WBHP:/]).slice(0, 8) }
       ].filter(p => p.vectors.length);
     }
 
     if (this.preset === "rates") {
       return [
-        { title: "Oil Rates (FOPR / WOPR)", vectors: this._findMatching([/^FOPR$/, /^WOPR:.*PROD/i]) },
-        { title: "Gas Rates (FGPR / FGIR)", vectors: this._findMatching([/^FGPR$/, /^FGIR$/]) },
-        { title: "Water Rates (FWPR / FWIR)", vectors: this._findMatching([/^FWPR$/, /^FWIR$/]) }
+        { title: "Oil Rates (FOPR / FOPRH / WOPR)", vectors: this._findMatching([/^FOPR$/, /^FOPRH$/, /^WOPR:.*PROD/i, /^WOPR:/]).slice(0, 6) },
+        { title: "Gas Rates (FGPR / FGIR)", vectors: this._findMatching([/^FGPR$/, /^FGPRH$/, /^FGIR$/]).slice(0, 6) },
+        { title: "Water Rates (FWPR / FWIR)", vectors: this._findMatching([/^FWPR$/, /^FWPRH$/, /^FWIR$/, /^FWIRH$/]).slice(0, 6) }
       ].filter(p => p.vectors.length);
     }
 
     if (this.preset === "ratios") {
       return [
-        { title: "Gas-Oil Ratio (FGOR / WGOR)", vectors: this._findMatching([/^FGOR$/, /^WGOR:.*PROD/i]) },
-        { title: "Water Cut (FWCT / WWCT)", vectors: this._findMatching([/^FWCT$/, /^WWCT:.*PROD/i]) }
+        { title: "Gas-Oil Ratio (FGOR / WGOR)", vectors: this._findMatching([/^FGOR$/, /^FGORH$/, /^WGOR:.*PROD/i, /^WGOR:/]).slice(0, 6) },
+        { title: "Water Cut (FWCT / WWCT)", vectors: this._findMatching([/^FWCT$/, /^FWCTH$/, /^WWCT:.*PROD/i, /^WWCT:/]).slice(0, 6) }
       ].filter(p => p.vectors.length);
     }
 
     if (this.preset === "cumulatives") {
       return [
-        { title: "Cumulative Oil (FOPT)", vectors: this._findMatching([/^FOPT$/]) },
-        { title: "Cumulative Gas (FGPT / FGIT)", vectors: this._findMatching([/^FGPT$/, /^FGIT$/]) },
-        { title: "Cumulative Water (FWPT / FWIT)", vectors: this._findMatching([/^FWPT$/, /^FWIT$/]) }
+        { title: "Cumulative Oil (FOPT)", vectors: this._findMatching([/^FOPT$/, /^FOPTH$/]).slice(0, 4) },
+        { title: "Cumulative Gas (FGPT / FGIT)", vectors: this._findMatching([/^FGPT$/, /^FGIT$/]).slice(0, 4) },
+        { title: "Cumulative Water (FWPT / FWIT)", vectors: this._findMatching([/^FWPT$/, /^FWPTH$/, /^FWIT$/, /^FWITH$/]).slice(0, 4) }
       ].filter(p => p.vectors.length);
     }
 

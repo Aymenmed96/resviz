@@ -715,29 +715,62 @@ def load_simulation_case(case_id: str, case_name: str, files: List[Path], source
             elif r.keyword == "ACTNUM":
                 case.actnum = [int(v) for v in r.values]
 
-    # 2. Static properties (.INIT)
+    # 2. Static properties (.INIT) — with Dual-Porosity / Dual-Perm PORV mask support
     init_file = by_ext.get(".init")
     if init_file is not None:
         recs = decode_ecl_binary(init_file.read_bytes())
         raw_init: Dict[str, List[float]] = {}
+        init_nz = 0
+        init_nactive = 0
         for r in recs:
             if r.keyword == "INTEHEAD" and len(r.values) >= 12:
                 if case.nx == 0:
                     case.nx, case.ny, case.nz = int(r.values[8]), int(r.values[9]), int(r.values[10])
+                init_nz = int(r.values[10])
+                init_nactive = int(r.values[11])
                 if int(r.values[2]) == 2:
                     case.unit_system = "FIELD"
                 elif int(r.values[2]) == 1:
                     case.unit_system = "METRIC"
             elif r.dtype in ("REAL", "DOUB", "INTE") and r.keyword not in ("INTEHEAD", "DOUBHEAD", "LOGIHEAD", "TABDIMS"):
-                if r.keyword in KNOWN_STATIC_PROPS or (case.nx > 0 and len(r.values) in (case.nx * case.ny * case.nz, sum(case.actnum))):
+                if r.keyword in KNOWN_STATIC_PROPS or (case.nx > 0 and len(r.values) in (case.nx * case.ny * case.nz, 2 * case.nx * case.ny * case.nz, sum(1 for a in case.actnum if a), init_nactive)):
                     raw_init[r.keyword] = [float(v) for v in r.values]
 
         ncells = case.nx * case.ny * case.nz
         if ncells > 0:
             if not case.actnum:
                 case.actnum = [1] * ncells
-            for k, vals in raw_init.items():
-                case.static_props[k] = _expand_active_to_full(vals, case.actnum, ncells)
+            porv = raw_init.get("PORV")
+            if porv and len(porv) == 2 * ncells and init_nz == 2 * case.nz:
+                case.source_format = "ECLIPSE Dual-Perm Binary"
+                case.static_props["PORV"] = porv[:ncells]
+                case.static_props["PORV_FRAC"] = porv[ncells : 2 * ncells]
+                frac_keep = {"PORO", "PERMX", "PERMY", "PERMZ", "NTG"}
+                for k, vals in raw_init.items():
+                    if k == "PORV":
+                        continue
+                    if len(vals) == init_nactive:
+                        mat = [math.nan] * ncells
+                        frac = [math.nan] * ncells if k in frac_keep else None
+                        ai = 0
+                        for idx in range(ncells):
+                            if porv[idx] > 0.0 and ai < len(vals):
+                                mat[idx] = vals[ai]
+                                ai += 1
+                        for idx in range(ncells):
+                            if porv[ncells + idx] > 0.0 and ai < len(vals):
+                                v = vals[ai]
+                                ai += 1
+                                if frac is not None:
+                                    frac[idx] = v
+                        case.static_props[k] = mat
+                        if frac is not None:
+                            case.static_props[f"{k}_FRAC"] = frac
+                    else:
+                        case.static_props[k] = _expand_active_to_full(vals, case.actnum, ncells)
+            else:
+                for k, vals in raw_init.items():
+                    case.static_props[k] = _expand_active_to_full(vals, case.actnum, ncells)
 
     # 3. Dynamic Restart (.UNRST, or .RST, or .Xnnnn)
     ncells = case.nx * case.ny * case.nz
@@ -822,7 +855,8 @@ def load_simulation_case(case_id: str, case_name: str, files: List[Path], source
         u_list = spec_recs.get("UNITS", [""] * len(kws))
         keys: List[str] = []
         for kw, wg, unit in zip(kws, wgs, u_list):
-            key = f"{kw}:{wg}" if (wg and wg != ":+:+:+:+") else kw
+            wg_s = str(wg).strip()
+            key = f"{kw}:{wg_s}" if (wg_s and wg_s != ":+:+:+:+" and not (kw.startswith("F") and wg_s.upper() == "FIELD")) else kw
             keys.append(key)
             case.summary_vectors[key] = []
             case.summary_units[key] = str(unit).strip()

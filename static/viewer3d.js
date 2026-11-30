@@ -709,10 +709,11 @@ class ReservoirViewer3D {
     let pickArr = new Uint8Array(capVerts * 3);
     let vCount = 0;
 
-    let wireCap = Math.min(240000, capVerts * 2);
+    let wireCap = Math.min(180000, capVerts * 2);
     let wireArr = new Float32Array(wireCap * 3);
     let wCount = 0;
-    const maxWireFaces = 90000;
+    const maxWireFaces = 45000;
+    const maxTotalFaces = 450000; // Safety ceiling (~2.7M verts / ~80MB GPU) for multi-million-cell fields
 
     const ensureTriCap = (addVerts) => {
       if (vCount + addVerts <= capVerts) return;
@@ -875,6 +876,7 @@ class ReservoirViewer3D {
             if (nLen < 1e-11) continue; // Degenerate zero-area pinched face
             nxv /= nLen; nyv /= nLen; nzv /= nLen;
 
+            if (exposedFaces >= maxTotalFaces) break;
             ensureTriCap(6);
             let pOff = vCount * 3;
             posArr[pOff] = ax; posArr[pOff + 1] = ay; posArr[pOff + 2] = az;
