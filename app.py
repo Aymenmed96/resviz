@@ -20,7 +20,7 @@ from resviz.server import CaseRegistry, create_server
 APP_ROOT = Path(__file__).resolve().parent
 DEFAULT_PRELOAD_CANDIDATES = [
     APP_ROOT / "sample_data" / "SPE1CASE1",
-    APP_ROOT / "sample_data" / "ALWYN_CASE16",
+    APP_ROOT / "sample_data" / "ALWYN_Case16_E100.DATA",
 ]
 
 

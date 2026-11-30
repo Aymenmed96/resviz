@@ -29,12 +29,12 @@ const BUNDLED_STATIC_CASES = [
     name: "ALWYN_CASE16",
     eager: false, // Streamed right after SPE1CASE1 renders so initial page load is instant
     files: [
-      "./sample_data/ALWYN_CASE16/ALWYN_CASE16.EGRID",
-      "./sample_data/ALWYN_CASE16/ALWYN_CASE16.INIT",
-      "./sample_data/ALWYN_CASE16/ALWYN_CASE16.UNRST",
-      "./sample_data/ALWYN_CASE16/ALWYN_CASE16.SMSPEC",
-      "./sample_data/ALWYN_CASE16/ALWYN_CASE16.UNSMRY",
-      "./sample_data/ALWYN_CASE16/ALWYN_CASE16.MSG"
+      "./sample_data/ALWYN_Case16_E100.DATA/ALWYN_CASE16.EGRID",
+      "./sample_data/ALWYN_Case16_E100.DATA/ALWYN_CASE16.INIT",
+      "./sample_data/ALWYN_Case16_E100.DATA/ALWYN_CASE16.UNRST",
+      "./sample_data/ALWYN_Case16_E100.DATA/ALWYN_CASE16.SMSPEC",
+      "./sample_data/ALWYN_Case16_E100.DATA/ALWYN_CASE16.UNSMRY",
+      "./sample_data/ALWYN_Case16_E100.DATA/ALWYN_CASE16.MSG"
     ]
   }
 ];

@@ -8,7 +8,11 @@ Thumbs.db
 *.part
 .scheduled_tasks.json
 
-# Keep confidential / huge local test models strictly untracked
+# Keep confidential / huge local test models and simulator temp binaries strictly untracked
 sample_data/Alkhalij/
 sample_data/Olympus/
-sample_data/ALWYN_Case16_E100.DATA/
+*.h5
+*.dbprtx
+*.lock
+*.deletefile
+convert_*
