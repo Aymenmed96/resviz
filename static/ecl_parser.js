@@ -690,10 +690,27 @@
       if (cur && Object.keys(cur.props).length) dynamicSteps.push(cur);
     }
 
+    // 3a. Fallback grid dimensions & ASCII COORD/ZCORN from .DATA / .GRDECL when no binary .EGRID is present
+    if (!nx) {
+      for (const [fn, txt] of Object.entries(textByName)) {
+        if (/\.(data|inc)$/i.test(fn)) {
+          const dm = extractDataDeckMetadata(txt).dims;
+          if (dm) { nx = dm.nx; ny = dm.ny; nz = dm.nz; sourceFormat = "ASCII Deck (.DATA/.GRDECL)"; break; }
+        }
+      }
+      if (!nx && grdeclBuffers.length) {
+        for (const gb of grdeclBuffers) {
+          const dm = extractDataDeckMetadata(decoder.decode(gb.buffer.slice(0, 65536))).dims;
+          if (dm) { nx = dm.nx; ny = dm.ny; nz = dm.nz; sourceFormat = "ASCII Corner-Point (.GRDECL)"; break; }
+        }
+      }
+    }
+
     const ncells = nx * ny * nz;
 
-    // 3b. Parse ASCII .GRDECL property files (PORO, PERMX/Y/Z, NTG, SATNUM, etc.)
+    // 3b. Parse ASCII .GRDECL property files (PORO, PERMX/Y/Z, NTG, SATNUM, plus COORD/ZCORN if no .EGRID)
     if (ncells > 0 && grdeclBuffers.length) {
+      const needAsciiCpg = !gridItem && !(coord && zcorn);
       for (const gb of grdeclBuffers) {
         // Skip huge pure-geometry *_GRID.GRDECL if binary .EGRID/.GRID is already loaded
         if (gridItem && /grid\.grdecl$/i.test(gb.name) && gb.buffer.byteLength > 5 * 1024 * 1024) continue;
@@ -701,10 +718,59 @@
         const propsFound = parseGrdeclProperties(gText, ncells);
         for (const [k, arr] of Object.entries(propsFound)) {
           if (k === "ACTNUM" && !actnum.length) {
-            actnum = Array.from(arr, v => (v > 0 ? 1 : 0));
+            actnum = new Uint8Array(ncells);
+            for (let i = 0; i < ncells; i++) actnum[i] = arr[i] > 0 ? 1 : 0;
           } else if (k !== "ACTNUM" && !staticProps[k]) {
             staticProps[k] = arr;
           }
+        }
+        if (needAsciiCpg && (!coord || !zcorn) && /\b(COORD|ZCORN)\b/i.test(gText.slice(0, 131072))) {
+          const readAsciiArray = (text, kwName, expectedLen) => {
+            const re = new RegExp(`(?:^|[\\r\\n\\s])${kwName}(?:[\\s\\r\\n]|--[^\\n]*\\n)`, "i");
+            const m = re.exec(text);
+            if (!m) return null;
+            const arr = new Float32Array(expectedLen);
+            let pos = m.index + m[0].length, idx = 0, len = text.length;
+            while (pos < len && idx < expectedLen) {
+              while (pos < len) {
+                const ch = text.charCodeAt(pos);
+                if (ch <= 32) { pos++; continue; }
+                if (ch === 45 && pos + 1 < len && text.charCodeAt(pos + 1) === 45) { while (pos < len && text.charCodeAt(pos) !== 10) pos++; continue; }
+                break;
+              }
+              if (pos >= len || text.charCodeAt(pos) === 47) break;
+              const st = pos;
+              while (pos < len) {
+                const ch = text.charCodeAt(pos);
+                if (ch <= 32 || ch === 47) break;
+                if (ch === 45 && pos + 1 < len && text.charCodeAt(pos + 1) === 45) break;
+                pos++;
+              }
+              const tok = text.slice(st, pos);
+              const star = tok.indexOf("*");
+              if (star > 0) {
+                const rep = parseInt(tok.slice(0, star), 10);
+                const val = parseFloat(tok.slice(star + 1));
+                if (!Number.isNaN(rep) && !Number.isNaN(val)) { const end = Math.min(expectedLen, idx + rep); arr.fill(val, idx, end); idx = end; }
+              } else {
+                const val = parseFloat(tok);
+                if (!Number.isNaN(val)) arr[idx++] = val;
+              }
+            }
+            return idx === expectedLen ? arr : null;
+          };
+          if (!coord) coord = readAsciiArray(gText, "COORD", 6 * (nx + 1) * (ny + 1));
+          if (!zcorn) zcorn = readAsciiArray(gText, "ZCORN", 8 * ncells);
+        }
+      }
+    }
+    // Also check .DATA/.INC text files for inline DX/DY/DZ/PORO/PERMX when no binary .INIT/.EGRID was supplied
+    if (ncells > 0 && !gridItem && !byExt[".init"]) {
+      for (const [fn, txt] of Object.entries(textByName)) {
+        if (!/\.(data|inc)$/i.test(fn)) continue;
+        const propsFound = parseGrdeclProperties(txt, ncells);
+        for (const [k, arr] of Object.entries(propsFound)) {
+          if (k !== "ACTNUM" && !staticProps[k]) staticProps[k] = arr;
         }
       }
     }
@@ -870,5 +936,212 @@
     };
   }
 
-  global.ClientEclParser = { decodeEclBinary, parseCaseFiles };
+  /**
+   * Extract INCLUDE file paths and optional DIMENS/SPECGRID from an ECLIPSE .DATA/.INC text.
+   */
+  function extractDataDeckMetadata(text) {
+    const includes = [];
+    let dims = null;
+    if (!text) return { includes, dims };
+    const cleaned = text.split(/\r?\n/).map(ln => ln.split("--")[0]).join("\n");
+    const tokens = cleaned.match(/'[^']*'|"[^"]*"|\/|[A-Za-z0-9_.*+\-\\\/]+/g) || [];
+    for (let i = 0; i < tokens.length; i++) {
+      const kw = tokens[i].toUpperCase();
+      if (kw === "INCLUDE" && i + 1 < tokens.length) {
+        const rel = tokens[i + 1].replace(/^['"]|['"]$/g, "").replace(/\\/g, "/");
+        if (rel && rel !== "/") includes.push(rel);
+        i++;
+      } else if ((kw === "DIMENS" || kw === "SPECGRID") && i + 3 < tokens.length && !dims) {
+        const nx = parseInt(tokens[i + 1], 10);
+        const ny = parseInt(tokens[i + 2], 10);
+        const nz = parseInt(tokens[i + 3], 10);
+        if (nx > 0 && ny > 0 && nz > 0) dims = { nx, ny, nz };
+      }
+    }
+    return { includes, dims };
+  }
+
+  /**
+   * Inspect a single seed file (.DATA, .EGRID, .INIT, .UNRST, .SMSPEC, .UNSMRY, .PRT, etc.)
+   * to predict all associated simulation companion files & INCLUDE dependencies.
+   */
+  function inspectSeedFile(fileName, arrayBuffer) {
+    const baseName = fileName.split(/[\\/]/).pop();
+    const m = baseName.match(/^(.+?)(\.[^.]+)$/);
+    const stem = m ? m[1] : baseName;
+    const ext = m ? m[2].toLowerCase() : "";
+    let includes = [];
+    let dims = null;
+    if (/\.(data|inc|sch|wel)$/i.test(baseName) && arrayBuffer) {
+      const dec = new TextDecoder("utf-8");
+      const meta = extractDataDeckMetadata(dec.decode(arrayBuffer.slice(0, 2 * 1024 * 1024)));
+      includes = meta.includes;
+      dims = meta.dims;
+    }
+    const companionExts = [".EGRID", ".GRID", ".INIT", ".UNRST", ".RST", ".SMSPEC", ".UNSMRY", ".SMRY", ".RSM", ".CSV", ".PRT", ".MSG", ".DATA"];
+    const missingCompanions = companionExts.filter(e => e.toLowerCase() !== ext);
+    return { baseName, stem, stemUpper: stem.toUpperCase(), ext, includes, dims, missingCompanions };
+  }
+
+  /**
+   * Smart Case Auto-Discovery & Grouping over a list of {name, relPath?, buffer} items.
+   * Handles:
+   *  - Case-insensitive stem matching (ALWYN_Case16.DATA == ALWYN_CASE16.EGRID)
+   *  - Cross-folder linking (DATA/CASE.DATA + DATA/result_.../CASE.EGRID)
+   *  - Recursive .DATA INCLUDE resolution across subdirectories
+   *  - Cross-stem linking (OLYMPUS_1.DATA -> OLYMPUS_BASE.EGRID + OLYMPUS_1_PROP_*.GRDECL)
+   *  - Filtering to a specific seedFileInfo when user started from 1 single file!
+   */
+  function discoverAndGroupCases(fileItems, seedInfo = null) {
+    const dec = new TextDecoder("utf-8");
+    const normPath = s => String(s || "").replace(/\\/g, "/").replace(/^\.\//, "");
+    const baseOf = s => normPath(s).split("/").pop();
+    const extOf = s => { const m = baseOf(s).match(/(\.[^.]+)$/); return m ? m[1].toLowerCase() : ""; };
+    const stemOf = s => baseOf(s).replace(/\.[^.]+$/, "");
+
+    // Index all files by normalized relative path (lowercased) and by basename (lowercased)
+    const byRelLower = new Map();
+    const byBaseLower = new Map();
+    const allNormalized = [];
+
+    for (const item of fileItems) {
+      const rel = normPath(item.relPath || item.name);
+      const base = baseOf(rel);
+      const ext = extOf(base);
+      const stem = stemOf(base);
+      if (/\.\d+\.msg$/i.test(base)) continue; // skip MPI rank message logs
+      const entry = { name: base, relPath: rel, ext, stem, stemUpper: stem.toUpperCase(), buffer: item.buffer };
+      allNormalized.push(entry);
+      byRelLower.set(rel.toLowerCase(), entry);
+      if (!byBaseLower.has(base.toLowerCase())) byBaseLower.set(base.toLowerCase(), []);
+      byBaseLower.get(base.toLowerCase()).push(entry);
+    }
+
+    // Recursively resolve INCLUDE references from any .DATA/.INC/.SCH file present in the set
+    const resolveIncludes = (startEntry, visited = new Set()) => {
+      const out = [];
+      if (!startEntry || visited.has(startEntry.relPath.toLowerCase())) return out;
+      visited.add(startEntry.relPath.toLowerCase());
+      if (!startEntry.buffer || startEntry.buffer.byteLength > 2 * 1024 * 1024) return out;
+      const { includes } = extractDataDeckMetadata(dec.decode(startEntry.buffer));
+      const parentDir = startEntry.relPath.includes("/") ? startEntry.relPath.slice(0, startEntry.relPath.lastIndexOf("/")) : "";
+
+      for (const incRaw of includes) {
+        const incNorm = normPath(incRaw);
+        const candPaths = [
+          parentDir ? `${parentDir}/${incNorm}` : incNorm,
+          incNorm
+        ];
+        let hit = null;
+        for (const cp of candPaths) {
+          if (byRelLower.has(cp.toLowerCase())) { hit = byRelLower.get(cp.toLowerCase()); break; }
+        }
+        if (!hit) {
+          const bHits = byBaseLower.get(baseOf(incNorm).toLowerCase());
+          if (bHits && bHits.length) hit = bHits[0];
+        }
+        if (hit && !visited.has(hit.relPath.toLowerCase())) {
+          out.push(hit);
+          if (/\.(data|inc|sch|wel)$/i.test(hit.name)) {
+            out.push(...resolveIncludes(hit, visited));
+          }
+        }
+      }
+      return out;
+    };
+
+    const primaryExts = new Set([".egrid", ".grid", ".init", ".unrst", ".rst", ".smspec", ".unsmry", ".smry", ".rsm", ".csv"]);
+    const isPrimary = e => primaryExts.has(e.ext) || /^\.x\d{4}$/.test(e.ext);
+
+    // Group case-insensitively by stemUpper across the whole selected tree
+    const groups = new Map(); // stemUpper -> { displayName, items: Map(relLower -> entry) }
+    const sharedDeckFiles = [];
+
+    for (const e of allNormalized) {
+      if (e.ext === ".inc" || e.ext === ".sch" || e.ext === ".wel" || e.ext === ".grdecl") {
+        sharedDeckFiles.push(e);
+        continue;
+      }
+      if (!groups.has(e.stemUpper)) {
+        groups.set(e.stemUpper, { displayName: e.stem, items: new Map() });
+      }
+      const g = groups.get(e.stemUpper);
+      g.items.set(e.relPath.toLowerCase(), e);
+      // Prefer uppercase binary stem for clean display name (e.g. ALWYN_CASE16)
+      if (isPrimary(e)) g.displayName = e.stem;
+    }
+
+    // Attach recursive .DATA INCLUDEs to each group AND cross-link differently-stemmed .DATA <-> .EGRID (e.g. OLYMPUS_1.DATA -> OLYMPUS_BASE.EGRID)
+    const dataOnlyGroups = [];
+    const primaryGroups = [];
+    for (const [key, g] of groups.entries()) {
+      const vals = Array.from(g.items.values());
+      const hasPrimary = vals.some(isPrimary);
+      const dataEntries = vals.filter(e => e.ext === ".data");
+      for (const df of dataEntries) {
+        for (const inc of resolveIncludes(df)) {
+          g.items.set(inc.relPath.toLowerCase(), inc);
+        }
+      }
+      if (hasPrimary) primaryGroups.push([key, g]);
+      else if (dataEntries.length) dataOnlyGroups.push([key, g]);
+    }
+
+    // Merge .DATA-only decks (like OLYMPUS_1.DATA) into a matching primary grid group (like OLYMPUS_BASE.EGRID)
+    for (const [dKey, dGroup] of dataOnlyGroups) {
+      let target = null;
+      if (primaryGroups.length === 1) {
+        target = primaryGroups[0][1];
+      } else {
+        const prefix = dKey.split("_")[0];
+        const hit = primaryGroups.find(([pKey]) => pKey.startsWith(prefix));
+        if (hit) target = hit[1];
+      }
+      if (target) {
+        for (const [rk, rv] of dGroup.items.entries()) target.items.set(rk, rv);
+        groups.delete(dKey);
+      }
+    }
+
+    // Attach remaining unattached shared .INC/.GRDECL/.SCH/.WEL files if there is a single primary case
+    // or matching filename prefix (e.g. SPE1_SCHEDULE.INC -> SPE1CASE1)
+    for (const [gKey, g] of groups.entries()) {
+      const prefix = gKey.split("_")[0].replace(/\d+$/, "");
+      for (const sf of sharedDeckFiles) {
+        const sfKey = sf.relPath.toLowerCase();
+        if (g.items.has(sfKey)) continue;
+        if (groups.size === 1 || (prefix.length >= 3 && sf.stemUpper.startsWith(prefix))) {
+          g.items.set(sfKey, sf);
+        }
+      }
+    }
+
+    // If user started from 1 single seed file (e.g. dropped SPE1CASE1.DATA and granted folder access),
+    // prioritize and return ONLY the matching case!
+    let resultEntries = Array.from(groups.entries());
+    if (seedInfo) {
+      const exact = resultEntries.filter(([k, g]) =>
+        k === seedInfo.stemUpper ||
+        Array.from(g.items.values()).some(it => it.name.toLowerCase() === seedInfo.baseName.toLowerCase())
+      );
+      if (exact.length) resultEntries = exact;
+      else {
+        const prefix = seedInfo.stemUpper.split("_")[0];
+        const pref = resultEntries.filter(([k]) => k.startsWith(prefix));
+        if (pref.length) resultEntries = pref;
+      }
+    }
+
+    return resultEntries
+      .map(([, g]) => ({ name: g.displayName, items: Array.from(g.items.values()) }))
+      .filter(c => c.items.some(it => isPrimary(it) || it.ext === ".grdecl" || it.ext === ".data"));
+  }
+
+  global.ClientEclParser = {
+    decodeEclBinary,
+    parseCaseFiles,
+    extractDataDeckMetadata,
+    inspectSeedFile,
+    discoverAndGroupCases
+  };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -299,14 +299,14 @@ def make_handler(registry: CaseRegistry):
             path = parsed.path
             try:
                 body = self._read_json_body()
-                if path == "/api/load-dir":
+                if path in ("/api/load-dir", "/api/load-file"):
                     dir_str = str(body.get("path", "")).strip()
                     if not dir_str:
-                        return self._send_json({"error": "Directory path is required"}, HTTPStatus.BAD_REQUEST)
+                        return self._send_json({"error": "File or directory path is required"}, HTTPStatus.BAD_REQUEST)
                     loaded = registry.load_directory(Path(dir_str))
                     if not loaded:
                         return self._send_json(
-                            {"error": f"No ECLIPSE/INTERSECT output files found in {dir_str}"},
+                            {"error": f"No ECLIPSE/INTERSECT output files found at {dir_str}"},
                             HTTPStatus.NOT_FOUND,
                         )
                     return self._send_json({"loaded": loaded, "cases": registry.list_metadata()})

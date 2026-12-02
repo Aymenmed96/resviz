@@ -22,18 +22,20 @@
       <div class="panel">
         <div class="panel-title">Import Simulation Output</div>
         <div id="localFolderBox" class="row" style="margin-bottom:6px;">
-          <input id="dirPathInput" type="text" placeholder="Local folder path (Python server)" />
+          <input id="dirPathInput" type="text" placeholder="Any file (.DATA, .EGRID...) or folder path" />
           <button id="btnLoadDir" class="btn btn-primary btn-sm">Load</button>
         </div>
         <div class="row" style="margin-bottom:4px;">
-          <button id="btnPickFolder" class="btn btn-sm" style="width:100%;">Browse Folder (ECLIPSE / INTERSECT)</button>
+          <button id="btnPickFolder" class="btn btn-sm" style="width:100%;">Smart Load Case Folder (Auto-Detect All Files)</button>
           <input id="folderUploadInput" type="file" webkitdirectory directory multiple style="display:none" />
+          <input id="companionFolderInput" type="file" webkitdirectory directory multiple style="display:none" />
         </div>
         <div id="dropZone" class="dropzone">
-          <div><b>Drop files here</b> or click to select</div>
-          <div style="font-size:10.5px;margin-top:3px;">.EGRID, .GRID, .INIT, .UNRST, .SMSPEC, .UNSMRY, .SMRY, .CSV, .DATA, .PRT</div>
+          <div><b>Drop any file(s) or case folder here</b> or click</div>
+          <div style="font-size:10.5px;margin-top:3px;">Start from .DATA, .EGRID, .UNRST, .SMSPEC, .GRDECL, .CSV...</div>
           <input id="fileUploadInput" type="file" multiple style="display:none" />
         </div>
+        <div id="companionBanner" class="companion-banner" style="display:none;"></div>
         <div id="importStatus" class="status-toast" style="margin-top:6px;">Initializing ResViz...</div>
       </div>
 

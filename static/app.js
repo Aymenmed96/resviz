@@ -766,9 +766,9 @@ async function loadLogsForActiveCase() {
 async function handleFolderImport() {
   const path = document.getElementById("dirPathInput").value.trim();
   if (!path) return;
-  setStatus(`Scanning ${path}...`);
+  setStatus(`Auto-discovering simulation files from ${path}...`);
   try {
-    const res = await apiJson("/api/load-dir", {
+    const res = await apiJson("/api/load-file", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path })
@@ -777,98 +777,248 @@ async function handleFolderImport() {
     for (const m of (res.loaded || [])) {
       if (m.has_2d) state.selected2DCaseIds.add(m.case_id);
     }
-    setStatus(`Imported ${res.loaded.length} case(s) from folder.`, "ok");
+    const fileTotal = (res.loaded || []).reduce((acc, m) => acc + (m.files ? m.files.length : 0), 0);
+    setStatus(`Auto-loaded ${res.loaded.length} case(s) (${fileTotal} associated files).`, "ok");
+    hideCompanionBanner();
     await refreshCases(firstId);
   } catch (ex) {
     setStatus(`Import error: ${ex.message}`, "err");
   }
 }
 
-async function handleFileUpload(fileList) {
-  if (!fileList || !fileList.length) return;
+// =========================================================================
+// Smart Auto-Discovery & Companion Loader (Folder Drop + Single-File Seed!)
+// =========================================================================
+
+let pendingSeedContext = null; // { seedInfo, partialCaseId }
+
+function hideCompanionBanner() {
+  pendingSeedContext = null;
+  const el = document.getElementById("companionBanner");
+  if (el) { el.style.display = "none"; el.innerHTML = ""; }
+}
+
+function showCompanionBanner(seedInfo, partialCaseId = null) {
+  pendingSeedContext = { seedInfo, partialCaseId };
+  const el = document.getElementById("companionBanner");
+  if (!el) return;
+
+  const incPreview = seedInfo.includes.length
+    ? `Detected ${seedInfo.includes.length} INCLUDE(s): ${seedInfo.includes.slice(0, 4).join(", ")}${seedInfo.includes.length > 4 ? " ..." : ""}`
+    : `Looking for companions of "${seedInfo.stem}" (.EGRID, .INIT, .UNRST, .SMSPEC, .UNSMRY, .DATA...)`;
+
+  const headline = seedInfo.ext === ".data"
+    ? `<b>Detected deck ${seedInfo.baseName}</b>`
+    : `<b>Single file ${seedInfo.baseName} loaded</b> — auto-load its companion files?`;
+
+  el.innerHTML = `
+    <div>${headline}</div>
+    <div class="cb-inc">${incPreview}</div>
+    <div class="row" style="gap:5px;">
+      <button id="btnAutoLoadCompanions" class="btn btn-primary btn-sm" style="flex:1;">Auto-Load All Associated Files</button>
+      <button id="btnDismissCompanions" class="btn btn-sm" title="Dismiss">×</button>
+    </div>
+  `;
+  el.style.display = "block";
+
+  document.getElementById("btnAutoLoadCompanions").addEventListener("click", triggerCompanionFolderAutoLoad);
+  document.getElementById("btnDismissCompanions").addEventListener("click", hideCompanionBanner);
+}
+
+async function collectFilesFromDirectoryHandle(dirHandle, prefix = "", depth = 0, out = []) {
+  if (depth > 3) return out;
   const recognizedRe = /\.(egrid|grid|init|unrst|rst|x\d{4}|smspec|unsmry|smry|rsm|csv|prt|msg|data|inc|sch|wel|grdecl)$/i;
-  // Filter out parallel MPI rank log files (e.g. CASE.2.MSG .. CASE.12.MSG)
   const mpiMsgRe = /\.\d+\.msg$/i;
-  const files = Array.from(fileList).filter(f => recognizedRe.test(f.name) && !mpiMsgRe.test(f.name));
-  if (!files.length) {
-    setStatus("No recognized ECLIPSE/INTERSECT files selected.", "err");
+  for await (const [name, handle] of dirHandle.entries()) {
+    const rel = prefix ? `${prefix}/${name}` : name;
+    if (handle.kind === "file") {
+      if (recognizedRe.test(name) && !mpiMsgRe.test(name)) {
+        const f = await handle.getFile();
+        out.push({ file: f, relPath: rel });
+      }
+    } else if (handle.kind === "directory" && !name.startsWith(".") && depth < 3) {
+      await collectFilesFromDirectoryHandle(handle, rel, depth + 1, out);
+    }
+  }
+  return out;
+}
+
+async function triggerCompanionFolderAutoLoad() {
+  if (!pendingSeedContext) return;
+  const { seedInfo, partialCaseId } = pendingSeedContext;
+
+  // Prefer modern File System Access API (Chrome/Edge) for seamless 1-click folder auto-scan
+  if (typeof window.showDirectoryPicker === "function") {
+    try {
+      setStatus(`Select the folder containing ${seedInfo.baseName} to auto-load all companion files...`);
+      const dirHandle = await window.showDirectoryPicker({ mode: "read" });
+      setStatus(`Scanning folder for files associated with ${seedInfo.stem}...`);
+      const entries = await collectFilesFromDirectoryHandle(dirHandle);
+      await ingestFileEntries(entries, seedInfo, partialCaseId);
+      return;
+    } catch (ex) {
+      if (ex && ex.name === "AbortError") {
+        setStatus("Companion folder selection cancelled.");
+        return;
+      }
+      // Fall through to webkitdirectory picker if showDirectoryPicker is blocked in iframe
+    }
+  }
+  // Universal fallback (Firefox, Safari, or sandboxed iframe on HF Spaces)
+  const inp = document.getElementById("companionFolderInput");
+  if (inp) { inp.value = ""; inp.click(); }
+}
+
+async function collectFilesFromDropEvent(dataTransfer) {
+  const items = Array.from(dataTransfer.items || []);
+  const entries = [];
+
+  const readEntry = (entry, prefix = "", depth = 0) => new Promise(resolve => {
+    if (!entry || depth > 4) { resolve(); return; }
+    if (entry.isFile) {
+      entry.file(f => {
+        entries.push({ file: f, relPath: prefix ? `${prefix}/${f.name}` : f.name });
+        resolve();
+      }, () => resolve());
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const readBatch = () => {
+        reader.readEntries(async batch => {
+          if (!batch.length) { resolve(); return; }
+          for (const child of batch) await readEntry(child, nextPrefix, depth + 1);
+          readBatch();
+        }, () => resolve());
+      };
+      readBatch();
+    } else {
+      resolve();
+    }
+  });
+
+  if (items.some(it => typeof it.webkitGetAsEntry === "function")) {
+    for (const it of items) {
+      const entry = it.webkitGetAsEntry();
+      if (entry) await readEntry(entry);
+    }
+    if (entries.length) return entries;
+  }
+  return Array.from(dataTransfer.files || []).map(f => ({ file: f, relPath: f.webkitRelativePath || f.name }));
+}
+
+async function ingestFileEntries(rawEntries, seedInfo = null, replaceCaseId = null) {
+  const recognizedRe = /\.(egrid|grid|init|unrst|rst|x\d{4}|smspec|unsmry|smry|rsm|csv|prt|msg|data|inc|sch|wel|grdecl)$/i;
+  const mpiMsgRe = /\.\d+\.msg$/i;
+  const entries = (rawEntries || []).filter(e => e.file && recognizedRe.test(e.file.name) && !mpiMsgRe.test(e.file.name));
+  if (!entries.length) {
+    setStatus("No recognized ECLIPSE/INTERSECT files found.", "err");
     return;
   }
 
-  const totalBytes = files.reduce((acc, f) => acc + (f.size || 0), 0);
-  const useClientSide = state.staticMode || totalBytes > 20 * 1024 * 1024;
-  setStatus(`Reading ${files.length} file(s) (${(totalBytes / (1024 * 1024)).toFixed(1)} MB)...`);
+  // Filter early BEFORE reading huge buffers when auto-loading companions for a specific seed file!
+  let selectedEntries = entries;
+  if (seedInfo) {
+    const incNames = new Set(seedInfo.includes.map(p => p.replace(/\\/g, "/").split("/").pop().toLowerCase()));
+    const prefix = seedInfo.stemUpper.split("_")[0].replace(/\d+$/, "");
+    const filtered = entries.filter(e => {
+      const base = e.file.name;
+      const stemUp = base.replace(/\.[^.]+$/, "").toUpperCase();
+      if (stemUp === seedInfo.stemUpper) return true;
+      if (incNames.has(base.toLowerCase())) return true;
+      if (/\.(inc|sch|wel|grdecl|data)$/i.test(base) && (prefix.length >= 3 && stemUp.startsWith(prefix))) return true;
+      if (/\.(egrid|grid)$/i.test(base) && prefix.length >= 3 && stemUp.startsWith(prefix)) return true;
+      return false;
+    });
+    if (filtered.length) selectedEntries = filtered;
+  }
+
+  const totalBytes = selectedEntries.reduce((acc, e) => acc + (e.file.size || 0), 0);
+  setStatus(`Reading ${selectedEntries.length} file(s) (${(totalBytes / (1024 * 1024)).toFixed(1)} MB)...`);
+
   try {
-    if (useClientSide) {
-      // Group binary/output files by stem; share deck/include files (.DATA/.INC/.SCH/.WEL)
-      const sharedDeckFiles = [];
-      const groups = new Map();
-      for (const f of files) {
-        // Yield briefly so the status bar paints during huge 200+ MB field loads
-        if (f.size > 10 * 1024 * 1024) {
-          setStatus(`Reading ${f.name} (${(f.size / (1024 * 1024)).toFixed(1)} MB)...`);
-          await new Promise(r => setTimeout(r, 0));
-        }
-        const buf = await f.arrayBuffer();
-        if (/\.(inc|sch|wel|grdecl)$/i.test(f.name)) {
-          sharedDeckFiles.push({ name: f.name, buffer: buf });
-          continue;
-        }
-        if (/\.data$/i.test(f.name)) {
-          sharedDeckFiles.push({ name: f.name, buffer: buf });
-        }
-        const stem = f.name.replace(/\.[^.]+$/, "");
-        if (!groups.has(stem)) groups.set(stem, []);
-        groups.get(stem).push({ name: f.name, buffer: buf });
+    // Check if user dropped/picked ONLY ONE single file (trigger Smart Companion Auto-Discovery!)
+    if (!seedInfo && selectedEntries.length === 1) {
+      const f = selectedEntries[0].file;
+      const buf = await f.arrayBuffer();
+      const singleSeed = window.ClientEclParser.inspectSeedFile(f.name, buf);
+
+      // If it's a pure .DATA or .INC deck alone, prompt 1-click folder auto-load with detected INCLUDE list
+      if (singleSeed.ext === ".data" || singleSeed.ext === ".inc" || singleSeed.ext === ".sch") {
+        showCompanionBanner(singleSeed, null);
+        setStatus(`Detected ${f.name} (${singleSeed.includes.length} INCLUDEs) — click "Auto-Load All Associated Files" above.`, "ok");
+        return;
       }
-      let firstId = null;
-      let count = 0;
-      for (const [stem, items] of groups.entries()) {
-        setStatus(`Parsing ${stem}...`);
-        await new Promise(r => setTimeout(r, 0));
-        const cid = `${stem}_${Math.random().toString(36).slice(2, 8)}`;
-        const seenNames = new Set(items.map(it => it.name));
-        const extra = sharedDeckFiles.filter(sf => !seenNames.has(sf.name));
-        const parsed = window.ClientEclParser.parseCaseFiles(cid, stem, [...items, ...extra], "Browser Local");
-        if (parsed.meta.has_3d || parsed.meta.has_2d) {
-          state.localCases[cid] = parsed;
-          if (!firstId) firstId = cid;
-          if (parsed.meta.has_2d) state.selected2DCaseIds.add(cid);
-          count++;
-        }
+
+      // Otherwise parse what we already have immediately AND offer 1-click companion enrichment!
+      const cid = `${singleSeed.stem}_${Math.random().toString(36).slice(2, 8)}`;
+      const parsed = window.ClientEclParser.parseCaseFiles(cid, singleSeed.stem, [{ name: f.name, buffer: buf }], "Browser Local");
+      if (parsed.meta.has_3d || parsed.meta.has_2d) {
+        state.localCases[cid] = parsed;
+        if (parsed.meta.has_2d) state.selected2DCaseIds.add(cid);
+        setStatus(`Loaded ${f.name}. Click "Auto-Load All Associated Files" to add companions.`, "ok");
+        showCompanionBanner(singleSeed, cid);
+        await refreshCases(cid);
+      } else {
+        showCompanionBanner(singleSeed, null);
+        setStatus(`${f.name} needs its companion files (e.g. .EGRID/.SMSPEC/.UNSMRY) — click Auto-Load above.`, "ok");
       }
-      setStatus(`Loaded ${count} case(s) locally in browser (zero upload).`, "ok");
-      await refreshCases(firstId);
       return;
     }
 
-    // Python Backend Upload
-    const files_b64 = [];
-    for (const f of files) {
-      const buf = await f.arrayBuffer();
-      const bytes = new Uint8Array(buf);
-      let bin = "";
-      const chunk = 0x8000;
-      for (let i = 0; i < bytes.length; i += chunk) {
-        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    // Read selected files into memory with progress updates for large field models
+    const fileItems = [];
+    for (const e of selectedEntries) {
+      if (e.file.size > 10 * 1024 * 1024) {
+        setStatus(`Reading ${e.file.name} (${(e.file.size / (1024 * 1024)).toFixed(1)} MB)...`);
+        await new Promise(r => setTimeout(r, 0));
       }
-      files_b64.push({ name: f.name, content_b64: btoa(bin) });
+      fileItems.push({ name: e.file.name, relPath: e.relPath, buffer: await e.file.arrayBuffer() });
     }
-    const baseName = files[0].name.replace(/\.[^.]+$/, "") || "UploadedCase";
-    const res = await apiJson("/api/upload", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ case_name: baseName, files: files_b64 })
-    });
-    const firstId = res.loaded && res.loaded.length ? res.loaded[0].case_id : null;
-    for (const m of (res.loaded || [])) {
-      if (m.has_2d) state.selected2DCaseIds.add(m.case_id);
+
+    // Smart case grouping (case-insensitive stems, recursive .DATA INCLUDEs, cross-folder linking!)
+    const groupedCases = window.ClientEclParser.discoverAndGroupCases(fileItems, seedInfo);
+    if (!groupedCases.length) {
+      setStatus("Could not assemble a valid 3D or 2D case from the selected files.", "err");
+      return;
     }
-    setStatus(`Uploaded & parsed ${res.loaded.length} case(s).`, "ok");
+
+    // Remove temporary partial single-file case if we just upgraded it with its full companion set
+    if (replaceCaseId && state.localCases[replaceCaseId]) {
+      delete state.localCases[replaceCaseId];
+      state.selected2DCaseIds.delete(replaceCaseId);
+      delete state.summaryCache[replaceCaseId];
+      delete state.caseViewStates[replaceCaseId];
+    }
+
+    let firstId = null;
+    let count = 0;
+    let totalFilesUsed = 0;
+    for (const grp of groupedCases) {
+      setStatus(`Parsing ${grp.name} (${grp.items.length} associated files)...`);
+      await new Promise(r => setTimeout(r, 0));
+      const cid = `${grp.name}_${Math.random().toString(36).slice(2, 8)}`;
+      const parsed = window.ClientEclParser.parseCaseFiles(cid, grp.name, grp.items, "Browser Local");
+      if (parsed.meta.has_3d || parsed.meta.has_2d) {
+        state.localCases[cid] = parsed;
+        if (!firstId) firstId = cid;
+        if (parsed.meta.has_2d) state.selected2DCaseIds.add(cid);
+        count++;
+        totalFilesUsed += grp.items.length;
+      }
+    }
+
+    hideCompanionBanner();
+    setStatus(`Auto-loaded ${count} case(s) from ${totalFilesUsed} associated file(s) locally in browser.`, "ok");
     await refreshCases(firstId);
   } catch (ex) {
     setStatus(`Import failed: ${ex.message}`, "err");
   }
+}
+
+async function handleFileUpload(fileList, seedInfo = null, replaceCaseId = null) {
+  if (!fileList || !fileList.length) return;
+  const entries = Array.from(fileList).map(f => ({ file: f, relPath: f.webkitRelativePath || f.name }));
+  await ingestFileEntries(entries, seedInfo, replaceCaseId);
 }
 
 // =========================================================================
@@ -1058,19 +1208,28 @@ window.addEventListener("DOMContentLoaded", async () => {
   });
 
   const folderIn = document.getElementById("folderUploadInput");
-  document.getElementById("btnPickFolder").addEventListener("click", () => folderIn.click());
+  document.getElementById("btnPickFolder").addEventListener("click", () => { folderIn.value = ""; folderIn.click(); });
   folderIn.addEventListener("change", e => handleFileUpload(e.target.files));
+
+  const compFolderIn = document.getElementById("companionFolderInput");
+  if (compFolderIn) {
+    compFolderIn.addEventListener("change", e => {
+      const ctx = pendingSeedContext;
+      handleFileUpload(e.target.files, ctx ? ctx.seedInfo : null, ctx ? ctx.partialCaseId : null);
+    });
+  }
 
   const dz = document.getElementById("dropZone");
   const fileIn = document.getElementById("fileUploadInput");
-  dz.addEventListener("click", () => fileIn.click());
+  dz.addEventListener("click", () => { fileIn.value = ""; fileIn.click(); });
   fileIn.addEventListener("change", e => handleFileUpload(e.target.files));
   dz.addEventListener("dragover", e => { e.preventDefault(); dz.classList.add("dragover"); });
   dz.addEventListener("dragleave", () => dz.classList.remove("dragover"));
-  dz.addEventListener("drop", e => {
+  dz.addEventListener("drop", async e => {
     e.preventDefault();
     dz.classList.remove("dragover");
-    handleFileUpload(e.dataTransfer.files);
+    const entries = await collectFilesFromDropEvent(e.dataTransfer);
+    await ingestFileEntries(entries);
   });
 
   document.getElementById("propSelect").addEventListener("change", async () => {

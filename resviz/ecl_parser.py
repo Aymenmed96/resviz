@@ -440,42 +440,193 @@ def _parse_smry_or_csv(path: Path) -> Tuple[Dict[str, List[float]], Dict[str, st
     return vectors, units
 
 
+def _collect_recursive_includes(deck_path: Path, root_dir: Optional[Path] = None, visited: Optional[set] = None) -> List[Path]:
+    """Recursively collect all existing files referenced by ECLIPSE INCLUDE directives."""
+    if visited is None:
+        visited = set()
+    root_dir = (root_dir or deck_path.parent).resolve()
+    rp = deck_path.resolve()
+    if rp in visited or not rp.exists() or not rp.is_file():
+        return []
+    visited.add(rp)
+
+    found: List[Path] = []
+    # Only scan text decks/includes up to 2 MB so huge 20 MB GRID.GRDECL files aren't scanned for INCLUDEs
+    if rp.stat().st_size > 2 * 1024 * 1024:
+        return found
+
+    tok_re = re.compile(r"'[^']*'|\"[^\"]*\"|/|[A-Za-z0-9_.*+-]+")
+    lines = [ln.split("--", 1)[0] for ln in rp.read_text(encoding="utf-8", errors="replace").splitlines()]
+    toks = tok_re.findall("\n".join(lines))
+    idx = 0
+    while idx < len(toks):
+        if toks[idx].upper() == "INCLUDE" and idx + 1 < len(toks):
+            inc_rel = toks[idx + 1].strip("'\"").replace("\\", "/")
+            idx += 2
+            if idx < len(toks) and toks[idx] == "/":
+                idx += 1
+            for base in (root_dir, rp.parent):
+                cand = (base / inc_rel).resolve()
+                if cand.exists() and cand.is_file():
+                    if cand not in found:
+                        found.append(cand)
+                    if cand.suffix.lower() in (".data", ".inc", ".sch", ".wel"):
+                        for sub in _collect_recursive_includes(cand, root_dir, visited):
+                            if sub not in found:
+                                found.append(sub)
+                    break
+        else:
+            idx += 1
+    return found
+
+
+def discover_case_from_file(seed_file: Path) -> Tuple[str, List[Path]]:
+    """
+    Given ANY single ECLIPSE/INTERSECT file (.DATA, .EGRID, .INIT, .UNRST, .SMSPEC, .UNSMRY, .PRT, .INC, etc.),
+    automatically discover and collect ALL associated simulation files:
+      1. Case-insensitive sibling stem matches (.EGRID/.GRID/.INIT/.UNRST/.RST/.Xnnnn/.SMSPEC/.UNSMRY/.SMRY/.CSV/.PRT/.MSG/.DATA)
+      2. Matching files in immediate child output folders (e.g. result_*/ when starting from .DATA) and parent folder (when starting from output/)
+      3. All recursively INCLUDEd .GRDECL / .INC / .SCH / .WEL files from the .DATA deck
+      4. Single sibling .EGRID/.GRID in the same folder when deck stem differs (e.g. OLYMPUS_1.DATA -> OLYMPUS_BASE.EGRID)
+    """
+    seed = seed_file.resolve()
+    if not seed.exists() or not seed.is_file():
+        raise FileNotFoundError(f"File does not exist: {seed}")
+
+    recognized_exts = {
+        ".egrid", ".grid", ".init", ".unrst", ".rst", ".smspec", ".unsmry",
+        ".smry", ".rsm", ".csv", ".prt", ".msg", ".data", ".inc", ".sch", ".wel", ".grdecl",
+    }
+    xrst_re = re.compile(r"^\.x\d{4}$", re.IGNORECASE)
+    mpi_msg_re = re.compile(r"\.\d+\.msg$", re.IGNORECASE)
+
+    # Determine canonical case stem (strip trailing .Xnnnn or secondary suffix if needed)
+    seed_ext = seed.suffix.lower()
+    case_stem = seed.stem
+    stem_key = case_stem.upper()
+
+    # If user picked a helper .INC/.GRDECL file, look for a .DATA or .EGRID in the same/parent folder to anchor the case
+    if seed_ext in (".inc", ".grdecl", ".sch", ".wel"):
+        for cand_dir in (seed.parent, seed.parent.parent):
+            if not cand_dir.exists():
+                continue
+            anchors = [
+                f for f in sorted(cand_dir.iterdir())
+                if f.is_file() and f.suffix.lower() in (".data", ".egrid", ".unrst", ".smspec")
+            ]
+            if anchors:
+                case_stem = anchors[0].stem
+                stem_key = case_stem.upper()
+                break
+
+    collected: List[Path] = [seed]
+    seen: set = {seed}
+
+    def _add(p: Path) -> None:
+        rp = p.resolve()
+        if rp not in seen and rp.is_file() and not mpi_msg_re.search(rp.name):
+            seen.add(rp)
+            collected.append(rp)
+
+    # Search directories: seed's directory, immediate subdirectories (e.g. result_*), and parent directory
+    search_dirs: List[Path] = [seed.parent]
+    for child in sorted(seed.parent.iterdir()):
+        if child.is_dir() and not child.name.startswith("."):
+            search_dirs.append(child)
+    if seed.parent.parent != seed.parent and seed.parent.parent.exists():
+        search_dirs.append(seed.parent.parent)
+
+    for d in search_dirs:
+        try:
+            entries = sorted(d.iterdir())
+        except OSError:
+            continue
+        for f in entries:
+            if not f.is_file():
+                continue
+            ext = f.suffix.lower()
+            if not (ext in recognized_exts or xrst_re.match(ext)):
+                continue
+            if f.stem.upper() == stem_key:
+                _add(f)
+
+    # Cross-stem fallback in seed.parent: if we have a .DATA (like OLYMPUS_1.DATA) but no .EGRID yet,
+    # link a sibling .EGRID/.GRID in the same directory if there is a clear match
+    has_grid = any(p.suffix.lower() in (".egrid", ".grid") for p in collected)
+    if not has_grid:
+        sibling_grids = [
+            f for f in sorted(seed.parent.iterdir())
+            if f.is_file() and f.suffix.lower() in (".egrid", ".grid")
+        ]
+        if len(sibling_grids) == 1:
+            _add(sibling_grids[0])
+        elif sibling_grids:
+            prefix = stem_key.split("_")[0]
+            for g in sibling_grids:
+                if g.stem.upper().startswith(prefix):
+                    _add(g)
+                    break
+
+    # Follow recursive INCLUDEs from any discovered .DATA deck
+    data_files = [p for p in collected if p.suffix.lower() == ".data"]
+    for df in data_files:
+        for inc in _collect_recursive_includes(df, df.parent):
+            _add(inc)
+
+    return case_stem, collected
+
+
 def discover_cases_in_directory(directory: Path) -> List[Tuple[str, List[Path]]]:
     """
-    Scan a directory (and immediate subdirectories) for ECLIPSE/INTERSECT case stems.
+    Scan a directory (and immediate subdirectories) for ECLIPSE/INTERSECT case stems
+    (case-insensitive stem matching, e.g. ALWYN_Case16.DATA + ALWYN_CASE16.EGRID).
     Returns list of (case_name, [matching_files]).
     """
     directory = directory.resolve()
     if not directory.exists():
         raise FileNotFoundError(f"Directory does not exist: {directory}")
+    if directory.is_file():
+        return [discover_case_from_file(directory)]
 
     recognized_exts = {
         ".egrid", ".grid", ".init", ".unrst", ".rst", ".smspec", ".unsmry",
-        ".smry", ".rsm", ".csv", ".prt", ".msg", ".data", ".inc",
+        ".smry", ".rsm", ".csv", ".prt", ".msg", ".data", ".inc", ".sch", ".wel", ".grdecl",
     }
     xrst_re = re.compile(r"^\.x\d{4}$", re.IGNORECASE)
+    mpi_msg_re = re.compile(r"\.\d+\.msg$", re.IGNORECASE)
 
     grouped: Dict[Tuple[Path, str], List[Path]] = {}
+    display_names: Dict[Tuple[Path, str], str] = {}
     search_dirs = [directory] + [p for p in sorted(directory.iterdir()) if p.is_dir() and not p.name.startswith(".")]
 
     for d in search_dirs:
         for f in sorted(d.iterdir()):
-            if not f.is_file():
+            if not f.is_file() or mpi_msg_re.search(f.name):
                 continue
             ext = f.suffix.lower()
             if ext in recognized_exts or xrst_re.match(ext):
                 stem = f.stem
-                # Skip our own comparison export json/svg/html files
                 if stem.startswith("spe1_comparison"):
                     continue
-                grouped.setdefault((d, stem), []).append(f)
+                key = (d, stem.upper())
+                grouped.setdefault(key, []).append(f)
+                # Prefer uppercase binary stem for display name
+                if key not in display_names or ext in (".egrid", ".unrst", ".smspec"):
+                    display_names[key] = stem
 
     result: List[Tuple[str, List[Path]]] = []
-    for (_d, stem), flist in sorted(grouped.items(), key=lambda kv: (str(kv[0][0]), kv[0][1])):
-        # Require at least one real grid/init/restart/summary file
+    for key, flist in sorted(grouped.items(), key=lambda kv: (str(kv[0][0]), kv[0][1])):
         exts = {p.suffix.lower() for p in flist}
         if exts & {".egrid", ".grid", ".init", ".unrst", ".rst", ".smspec", ".unsmry", ".smry", ".rsm", ".csv"}:
-            result.append((stem, flist))
+            # Also attach recursive INCLUDEs from matching .DATA file if present
+            full_list = list(flist)
+            seen = {p.resolve() for p in full_list}
+            for df in [p for p in flist if p.suffix.lower() == ".data"]:
+                for inc in _collect_recursive_includes(df, df.parent):
+                    if inc.resolve() not in seen:
+                        seen.add(inc.resolve())
+                        full_list.append(inc)
+            result.append((display_names[key], full_list))
     return result
 
 
@@ -676,6 +827,50 @@ def _extract_wells_from_deck(deck_path: Path, nx: int, ny: int, nz: int) -> List
     return list(wells_map.values())
 
 
+def _parse_grdecl_properties_py(path: Path, ncells: int) -> Dict[str, List[float]]:
+    """Fast streaming parser for ASCII .GRDECL property keywords (PORO, PERMX/Y/Z, NTG, SATNUM, etc.)."""
+    found: Dict[str, List[float]] = {}
+    if ncells <= 0 or not path.exists():
+        return found
+    text = path.read_text(encoding="utf-8", errors="replace")
+    lines = [ln.split("--", 1)[0] for ln in text.splitlines()]
+    tokens = re.findall(r"/|[^\s/]+", "\n".join(lines))
+    i = 0
+    n_toks = len(tokens)
+    while i < n_toks:
+        kw = tokens[i].upper()
+        i += 1
+        if kw in ("COORD", "ZCORN", "SPECGRID", "MAPAXES", "GRIDUNIT"):
+            while i < n_toks and tokens[i] != "/":
+                i += 1
+            if i < n_toks and tokens[i] == "/":
+                i += 1
+            continue
+        if kw not in KNOWN_STATIC_PROPS and kw != "ACTNUM":
+            continue
+        vals: List[float] = []
+        while i < n_toks and tokens[i] != "/":
+            tok = tokens[i]
+            i += 1
+            if "*" in tok:
+                l, r = tok.split("*", 1)
+                if l.isdigit():
+                    try:
+                        vals.extend([float(r)] * int(l))
+                    except ValueError:
+                        pass
+            else:
+                try:
+                    vals.append(float(tok))
+                except ValueError:
+                    pass
+        if i < n_toks and tokens[i] == "/":
+            i += 1
+        if len(vals) == ncells:
+            found[kw] = vals
+    return found
+
+
 def load_simulation_case(case_id: str, case_name: str, files: List[Path], source_dir: str) -> LoadedSimulationCase:
     """Parse all provided ECLIPSE / INTERSECT output files into one LoadedSimulationCase."""
     case = LoadedSimulationCase(
@@ -688,10 +883,13 @@ def load_simulation_case(case_id: str, case_name: str, files: List[Path], source
 
     by_ext: Dict[str, Path] = {}
     step_rst_files: List[Path] = []
+    grdecl_files: List[Path] = []
     for f in files:
         ext = f.suffix.lower()
         if re.match(r"^\.x\d{4}$", ext):
             step_rst_files.append(f)
+        elif ext == ".grdecl":
+            grdecl_files.append(f)
         else:
             by_ext[ext] = f
 
@@ -817,6 +1015,17 @@ def load_simulation_case(case_id: str, case_name: str, files: List[Path], source
 
     # Compute 3D cell geometry
     ncells = case.nx * case.ny * case.nz
+    if ncells > 0 and grdecl_files:
+        for gf in grdecl_files:
+            # Skip huge pure-geometry *_GRID.GRDECL when binary .EGRID/.GRID is already loaded
+            if grid_file is not None and gf.name.lower().endswith("grid.grdecl") and gf.stat().st_size > 5 * 1024 * 1024:
+                continue
+            for k, arr in _parse_grdecl_properties_py(gf, ncells).items():
+                if k == "ACTNUM" and not case.actnum:
+                    case.actnum = [1 if v > 0 else 0 for v in arr]
+                elif k != "ACTNUM" and k not in case.static_props:
+                    case.static_props[k] = arr
+
     if ncells > 0:
         if not case.actnum:
             case.actnum = [1] * ncells

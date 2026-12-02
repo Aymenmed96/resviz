@@ -200,6 +200,38 @@ class TestResVizEndToEnd(unittest.TestCase):
         self.assertEqual(st_d, 200)
         self.assertTrue(dres["removed"])
 
+    def test_05_smart_single_file_auto_discovery(self) -> None:
+        sample_dir = Path(__file__).resolve().parent.parent / "sample_data"
+
+        # 1. Start from ONLY SPE1CASE1.DATA -> auto-loads EGRID, INIT, UNRST, SMSPEC, UNSMRY, INCLUDEs
+        spe1_data = sample_dir / "SPE1CASE1" / "SPE1CASE1.DATA"
+        st, res = self.client.request("/api/load-file", method="POST", body={"path": str(spe1_data)})
+        self.assertEqual(st, 200)
+        self.assertEqual(len(res["loaded"]), 1)
+        m = res["loaded"][0]
+        self.assertTrue(m["has_3d"])
+        self.assertTrue(m["has_2d"])
+        self.assertEqual(len(m["wells_3d"]), 2)
+        self.assertEqual(len(m["timesteps"]), 41)
+
+        # 2. Start from ONLY SPE1CASE1.UNSMRY -> still discovers full 3D + 2D case!
+        spe1_unsmry = sample_dir / "SPE1CASE1" / "SPE1CASE1.UNSMRY"
+        st2, res2 = self.client.request("/api/load-file", method="POST", body={"path": str(spe1_unsmry)})
+        self.assertEqual(st2, 200)
+        self.assertTrue(res2["loaded"][0]["has_3d"])
+        self.assertTrue(res2["loaded"][0]["has_2d"])
+
+        # 3. Start from mixed-case ALWYN_Case16.DATA -> case-insensitively matches ALWYN_CASE16.EGRID/.UNRST/.UNSMRY
+        alwyn_data = sample_dir / "ALWYN_Case16_E100.DATA" / "ALWYN_Case16.DATA"
+        if alwyn_data.exists():
+            st3, res3 = self.client.request("/api/load-file", method="POST", body={"path": str(alwyn_data)})
+            self.assertEqual(st3, 200)
+            al = res3["loaded"][0]
+            self.assertTrue(al["has_3d"])
+            self.assertTrue(al["has_2d"])
+            self.assertEqual(len(al["wells_3d"]), 10)
+            self.assertEqual(len(al["timesteps"]), 18)
+
 
 if __name__ == "__main__":
     unittest.main()
