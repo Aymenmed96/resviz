@@ -31,15 +31,24 @@ A zero-dependency, interactive web dashboard for visualizing **ECLIPSE** and **I
   - Presets (`Overview 4-Panel`, `Pressures`, `Rates`, `Ratios`, `Cumulatives`, `Custom Selection`), `Years/Days` toggle, `Log Y`, synchronized crosshair tooltip, and `CSV` / `SVG` export
 - **Dynamic Import:** Load any local simulation folder or drag-and-drop simulation files directly in the browser (parsed 100% locally in browser memory when used online).
 
-## Run Locally
+## Run Locally (Windows / macOS / Linux)
+
+> **Important:** The bundled `sample_data/` binaries are stored with **Git LFS**. Make sure [Git LFS](https://git-lfs.com/) is installed before cloning (downloading the GitHub ZIP will only include small LFS pointer stubs instead of the binary files).
 
 ```bash
+# 1. Install Git LFS once (macOS: brew install git-lfs | Windows: included with Git for Windows)
+git lfs install
+
+# 2. Clone the repository (downloads full sample_data binaries automatically)
 git clone https://github.com/Aymenmed96/resviz.git
 cd resviz
-python app.py --port 8501 --open-browser
+
+# 3. Start ResViz (use python3 on macOS/Linux, python on Windows)
+python3 app.py --port 8501 --open-browser
 ```
 
 Open `http://127.0.0.1:8501/`.
+*(If you already cloned without Git LFS, run `git lfs install && git lfs pull` inside the `resviz` folder.)*
 
 ## License
 MIT License — see [LICENSE](LICENSE).

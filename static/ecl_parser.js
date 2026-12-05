@@ -38,7 +38,13 @@
     let littleEndian = false;
     if (beLen === 16) littleEndian = false;
     else if (leLen === 16) littleEndian = true;
-    else throw new Error(`Not a valid ECLIPSE binary file (header=${beLen}/${leLen})`);
+    else {
+      // Detect Git LFS text pointer ("version https://git-lfs.github.com/spec/v1")
+      if (beLen === 0x76657273 && decodeAscii(bytes, 0, Math.min(40, bytes.length)).startsWith("version https://git-lfs")) {
+        throw new Error("Git LFS pointer file detected (not the actual binary data). Run 'git lfs install && git lfs pull' locally, or use the preloaded online app.");
+      }
+      throw new Error(`Not a valid ECLIPSE binary file (header=${beLen}/${leLen})`);
+    }
 
     const records = [];
     let pos = 0;

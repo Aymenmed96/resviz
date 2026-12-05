@@ -66,6 +66,11 @@ def decode_ecl_binary(data: bytes) -> List[EclRecord]:
     elif le_len == 16:
         endian = "<"
     else:
+        if data.startswith(b"version https://git-lfs"):
+            raise ValueError(
+                "Git LFS pointer file detected (not the actual binary data). "
+                "Run 'git lfs install && git lfs pull' to download sample_data binaries."
+            )
         raise ValueError(f"Unrecognized ECLIPSE binary header marker (BE={be_len}, LE={le_len})")
 
     records: List[EclRecord] = []

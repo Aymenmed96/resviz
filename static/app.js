@@ -117,6 +117,12 @@ async function detectRuntimeMode() {
   state.staticMode = true;
   const folderBox = document.getElementById("localFolderBox");
   if (folderBox) folderBox.style.display = "none";
+
+  if (window.location.protocol === "file:") {
+    setStatus("Opened via file:// — drop your own simulation files/folder, or run 'python3 app.py' to preload sample_data.", "ok");
+    return;
+  }
+
   setStatus("Client-Side Static Mode — loading SPE1CASE1...", "ok");
 
   // Load lightweight SPE1CASE1 first so the 3D/2D app becomes interactive immediately
@@ -126,7 +132,7 @@ async function detectRuntimeMode() {
 }
 
 async function preloadDeferredStaticCases() {
-  if (!state.staticMode) return;
+  if (!state.staticMode || window.location.protocol === "file:") return;
   for (const b of BUNDLED_STATIC_CASES.filter(x => !x.eager)) {
     setStatus(`Loading bundled Corner-Point case ${b.name}...`);
     const ok = await _preloadBundledCase(b);
@@ -906,10 +912,38 @@ async function collectFilesFromDropEvent(dataTransfer) {
   return Array.from(dataTransfer.files || []).map(f => ({ file: f, relPath: f.webkitRelativePath || f.name }));
 }
 
+/**
+ * Cross-browser safe File -> ArrayBuffer reader (fixes Safari macOS NotFoundError
+ * "The object can not be found here" on webkitdirectory / DataTransfer handles).
+ */
+async function readFileBufferSafe(file) {
+  if (typeof file.arrayBuffer === "function") {
+    try {
+      return await file.arrayBuffer();
+    } catch (_) {
+      // Fall through to FileReader (more reliable on macOS Safari for folder-selected handles)
+    }
+  }
+  return await new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result);
+    fr.onerror = () => reject(fr.error || new Error(`Could not read ${file.name}`));
+    fr.readAsArrayBuffer(file);
+  });
+}
+
 async function ingestFileEntries(rawEntries, seedInfo = null, replaceCaseId = null) {
   const recognizedRe = /\.(egrid|grid|init|unrst|rst|x\d{4}|smspec|unsmry|smry|rsm|csv|prt|msg|data|inc|sch|wel|grdecl)$/i;
   const mpiMsgRe = /\.\d+\.msg$/i;
-  const entries = (rawEntries || []).filter(e => e.file && recognizedRe.test(e.file.name) && !mpiMsgRe.test(e.file.name));
+  // Filter out macOS AppleDouble resource forks (._*), .DS_Store, 0-byte placeholders, and MPI rank logs
+  const entries = (rawEntries || []).filter(e =>
+    e.file &&
+    !e.file.name.startsWith("._") &&
+    !e.file.name.startsWith(".") &&
+    (e.file.size === undefined || e.file.size > 0) &&
+    recognizedRe.test(e.file.name) &&
+    !mpiMsgRe.test(e.file.name)
+  );
   if (!entries.length) {
     setStatus("No recognized ECLIPSE/INTERSECT files found.", "err");
     return;
@@ -939,7 +973,7 @@ async function ingestFileEntries(rawEntries, seedInfo = null, replaceCaseId = nu
     // Check if user dropped/picked ONLY ONE single file (trigger Smart Companion Auto-Discovery!)
     if (!seedInfo && selectedEntries.length === 1) {
       const f = selectedEntries[0].file;
-      const buf = await f.arrayBuffer();
+      const buf = await readFileBufferSafe(f);
       const singleSeed = window.ClientEclParser.inspectSeedFile(f.name, buf);
 
       // If it's a pure .DATA or .INC deck alone, prompt 1-click folder auto-load with detected INCLUDE list
@@ -965,14 +999,23 @@ async function ingestFileEntries(rawEntries, seedInfo = null, replaceCaseId = nu
       return;
     }
 
-    // Read selected files into memory with progress updates for large field models
+    // Read all selected File handles immediately (no setTimeout yields before reading, which breaks Safari handles!)
     const fileItems = [];
+    let skippedCount = 0;
     for (const e of selectedEntries) {
-      if (e.file.size > 10 * 1024 * 1024) {
-        setStatus(`Reading ${e.file.name} (${(e.file.size / (1024 * 1024)).toFixed(1)} MB)...`);
-        await new Promise(r => setTimeout(r, 0));
+      try {
+        const buf = await readFileBufferSafe(e.file);
+        if (buf && buf.byteLength > 0) {
+          fileItems.push({ name: e.file.name, relPath: e.relPath, buffer: buf });
+        }
+      } catch (readErr) {
+        skippedCount++;
+        console.warn("Skipped unreadable file entry:", e.file.name, readErr);
       }
-      fileItems.push({ name: e.file.name, relPath: e.relPath, buffer: await e.file.arrayBuffer() });
+    }
+    if (!fileItems.length) {
+      setStatus("Could not read files from browser picker. On Safari/macOS, click 'Smart Load Case Folder' instead of dragging folders, or run 'python3 app.py'.", "err");
+      return;
     }
 
     // Smart case grouping (case-insensitive stems, recursive .DATA INCLUDEs, cross-folder linking!)
