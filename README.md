@@ -31,24 +31,45 @@ A zero-dependency, interactive web dashboard for visualizing **ECLIPSE** and **I
   - Presets (`Overview 4-Panel`, `Pressures`, `Rates`, `Ratios`, `Cumulatives`, `Custom Selection`), `Years/Days` toggle, `Log Y`, synchronized crosshair tooltip, and `CSV` / `SVG` export
 - **Dynamic Import:** Load any local simulation folder or drag-and-drop simulation files directly in the browser (parsed 100% locally in browser memory when used online).
 
-## Run Locally (Windows / macOS / Linux)
+## Run Locally
 
-> **Important:** The bundled `sample_data/` binaries are stored with **Git LFS**. Make sure [Git LFS](https://git-lfs.com/) is installed before cloning (downloading the GitHub ZIP will only include small LFS pointer stubs instead of the binary files).
+> **Requirements:** **Python 3.9+** (standard library only — zero `pip install` needed!) and **[Git LFS](https://git-lfs.com/)** to download the bundled `sample_data/` binaries (`SPE1CASE1` & `ALWYN_CASE16`).
+> *Note: Downloading the GitHub ZIP will only include small Git LFS pointer files instead of the real binaries — always clone with Git LFS enabled.*
 
-```bash
-# 1. Install Git LFS once (macOS: brew install git-lfs | Windows: included with Git for Windows)
+### Windows (PowerShell / Command Prompt)
+*(Git LFS is included with [Git for Windows](https://git-scm.com/download/win).)*
+```powershell
 git lfs install
-
-# 2. Clone the repository (downloads full sample_data binaries automatically)
 git clone https://github.com/Aymenmed96/resviz.git
 cd resviz
+python app.py --port 8501 --open-browser
+```
 
-# 3. Start ResViz (use python3 on macOS/Linux, python on Windows)
+### macOS (Terminal)
+```bash
+# Install Git LFS (using Homebrew: https://brew.sh)
+brew install git-lfs
+git lfs install
+
+git clone https://github.com/Aymenmed96/resviz.git
+cd resviz
 python3 app.py --port 8501 --open-browser
 ```
 
-Open `http://127.0.0.1:8501/`.
-*(If you already cloned without Git LFS, run `git lfs install && git lfs pull` inside the `resviz` folder.)*
+### Linux (Ubuntu / Debian / Fedora)
+```bash
+# Install Git LFS
+sudo apt update && sudo apt install -y git-lfs   # Ubuntu / Debian
+# sudo dnf install -y git-lfs                    # Fedora / RHEL
+git lfs install
+
+git clone https://github.com/Aymenmed96/resviz.git
+cd resviz
+python3 app.py --port 8501 --open-browser
+```
+
+Then open `http://127.0.0.1:8501/` in your browser.
+*(Already cloned without Git LFS? Run `git lfs install && git lfs pull` inside the `resviz` folder.)*
 
 ## License
 MIT License — see [LICENSE](LICENSE).
